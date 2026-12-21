@@ -1,0 +1,59 @@
+"use client";
+
+import Link from "next/link";
+import { usePathname, useRouter } from "next/navigation";
+import { apiFetch } from "./api";
+
+const LINKS = [
+  { href: "/", label: "Chat" },
+  { href: "/orders", label: "Orders" },
+  { href: "/profile", label: "Profile" },
+  { href: "/connect", label: "Connect MCP" },
+];
+
+export function Nav() {
+  const pathname = usePathname();
+  const router = useRouter();
+
+  async function handleLogout() {
+    await apiFetch("/api/auth/logout", { method: "POST" }).catch(() => {});
+    router.push("/login");
+  }
+
+  return (
+    <header className="border-b border-border bg-panel">
+      <div className="mx-auto flex max-w-6xl items-center justify-between px-4 py-3">
+        <div className="flex items-center gap-6">
+          <Link href="/" className="text-lg font-bold tracking-tight text-ink">
+            Twiggy Genie
+          </Link>
+          <nav className="flex items-center gap-1 sm:gap-2" aria-label="Primary">
+            {LINKS.map((item) => {
+              const active = pathname === item.href;
+              return (
+                <Link
+                  key={item.href}
+                  href={item.href}
+                  className={`rounded-md px-3 py-1.5 text-sm font-medium focus:outline-none focus:ring-2 focus:ring-leaf ${
+                    active
+                      ? "bg-leaf text-white dark:text-surface"
+                      : "text-muted hover:text-ink"
+                  }`}
+                >
+                  {item.label}
+                </Link>
+              );
+            })}
+          </nav>
+        </div>
+        <button
+          type="button"
+          onClick={handleLogout}
+          className="rounded-md border border-border px-3 py-1.5 text-sm font-medium text-muted hover:text-ink focus:outline-none focus:ring-2 focus:ring-leaf"
+        >
+          Log out
+        </button>
+      </div>
+    </header>
+  );
+}
