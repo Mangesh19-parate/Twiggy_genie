@@ -107,5 +107,10 @@ async def seed(data_dir: Path) -> None:
 
 
 if __name__ == "__main__":
-    target = Path(sys.argv[1]) if len(sys.argv) > 1 else Path("../../data")
+    if len(sys.argv) > 1:
+        target = Path(sys.argv[1])
+    elif Path("../../data").exists():
+        target = Path("../../data")
+    else:
+        target = Path("../../twiggy_genie_v1")
     asyncio.run(seed(target))

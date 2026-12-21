@@ -9,6 +9,10 @@ from app.core.errors import AppError
 from app.core.security import SESSION_COOKIE_NAME
 from app.modules.auth.repo import AuthRepo
 from app.modules.auth.service import AuthService
+from app.modules.cart.repo import CartRepo
+from app.modules.cart.service import CartService
+from app.modules.catalog.repo import CatalogRepo
+from app.modules.catalog.service import CatalogService
 from app.modules.profile.repo import ProfileRepo
 from app.modules.profile.service import ProfileService
 
@@ -19,6 +23,14 @@ def get_auth_service(db: AsyncSession = Depends(get_db)) -> AuthService:
 
 def get_profile_service(db: AsyncSession = Depends(get_db)) -> ProfileService:
     return ProfileService(ProfileRepo(db))
+
+
+def get_catalog_service(db: AsyncSession = Depends(get_db)) -> CatalogService:
+    return CatalogService(CatalogRepo(db), ProfileRepo(db), CartRepo(db))
+
+
+def get_cart_service(db: AsyncSession = Depends(get_db)) -> CartService:
+    return CartService(CartRepo(db), CatalogRepo(db), ProfileRepo(db))
 
 
 async def require_session_user(

@@ -11,9 +11,6 @@ ALLOWED_ALLERGENS = frozenset(
         "gluten",
         "egg",
         "shellfish",
-        "fish",
-        "sesame",
-        "mustard",
     }
 )
 
