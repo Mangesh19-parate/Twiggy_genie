@@ -9,7 +9,10 @@ from mcp.server.transport_security import TransportSecuritySettings
 from app.core.config import get_settings
 from app.core.errors import AppError
 from app.core.logging import new_request_id
+from app.mcp.auth import BearerAuth, TokenResolver
 from app.mcp.server import mcp
+from app.modules.auth.router import router as auth_router
+from app.modules.profile.router import router as profile_router
 
 
 @asynccontextmanager
@@ -18,7 +21,7 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         yield
 
 
-def create_app() -> FastAPI:
+def create_app(token_resolver: TokenResolver | None = None) -> FastAPI:
     settings = get_settings()
     app = FastAPI(title="Twiggy Genie API", lifespan=lifespan)
 
@@ -45,6 +48,9 @@ def create_app() -> FastAPI:
     async def health() -> dict[str, str]:
         return {"status": "ok"}
 
+    app.include_router(auth_router)
+    app.include_router(profile_router)
+
     allowed_hosts = list(dict.fromkeys(settings.hosts_list() + ["testserver"]))
     mcp_app = mcp.streamable_http_app(
         stateless_http=True,
@@ -54,7 +60,7 @@ def create_app() -> FastAPI:
             validate_origin=False,
         ),
     )
-    app.mount("/", mcp_app)
+    app.mount("/", BearerAuth(mcp_app, resolver=token_resolver))
     return app
 
 

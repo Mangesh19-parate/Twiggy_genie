@@ -11,21 +11,9 @@ from pathlib import Path
 from sqlalchemy import text
 
 from app.core.db import get_engine
+from app.guardrails.vocabulary import ALLOWED_ALLERGENS
 
 ALLOWED_VEG_TYPES = {"veg", "egg", "nonveg"}
-# Extend once actual dataset allergen vocabulary is verified.
-ALLOWED_ALLERGENS = {
-    "peanut",
-    "tree_nut",
-    "dairy",
-    "soy",
-    "gluten",
-    "egg",
-    "shellfish",
-    "fish",
-    "sesame",
-    "mustard",
-}
 
 
 def load_data(data_dir: Path) -> tuple[list[dict], list[dict]]:
