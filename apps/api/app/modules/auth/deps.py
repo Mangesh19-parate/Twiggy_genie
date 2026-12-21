@@ -3,6 +3,9 @@ import uuid
 from fastapi import Depends, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.agent.llm import GroqLLMClient
+from app.agent.loop import GenieAgent, MCPHttpCaller
+from app.agent.memory import ChatRepo
 from app.core.config import get_settings
 from app.core.db import get_db
 from app.core.errors import AppError
@@ -37,6 +40,19 @@ def get_cart_service(db: AsyncSession = Depends(get_db)) -> CartService:
 
 def get_order_service(db: AsyncSession = Depends(get_db)) -> OrderService:
     return OrderService(OrderRepo(db), CartRepo(db), CatalogRepo(db), ProfileRepo(db))
+
+
+def get_genie_agent(db: AsyncSession = Depends(get_db)) -> GenieAgent:
+    return GenieAgent(
+        chat_repo=ChatRepo(db),
+        auth_service=AuthService(AuthRepo(db), ProfileRepo(db)),
+        llm=GroqLLMClient(),
+        mcp_caller=MCPHttpCaller(),
+        order_repo=OrderRepo(db),
+        profile_repo=ProfileRepo(db),
+        cart_repo=CartRepo(db),
+        catalog_repo=CatalogRepo(db),
+    )
 
 
 async def require_session_user(

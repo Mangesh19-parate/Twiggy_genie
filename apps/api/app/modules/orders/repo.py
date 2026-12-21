@@ -54,6 +54,22 @@ class OrderRepo:
         ).mappings().one()
         return dict(row)
 
+    async def get_confirmation(
+        self, confirmation_id: uuid.UUID, user_id: uuid.UUID
+    ) -> dict[str, Any] | None:
+        row = (
+            await self.session.execute(
+                text(
+                    "select id, user_id, cart_id, cart_version, total, max_total, "
+                    "       address_snapshot, needs_high_value_ack, needs_budget_ack, "
+                    "       expires_at, consumed_at "
+                    "from app.confirmations where id = :id and user_id = :uid"
+                ),
+                {"id": confirmation_id, "uid": user_id},
+            )
+        ).mappings().first()
+        return dict(row) if row else None
+
     async def lock_active_cart(self, user_id: uuid.UUID) -> dict[str, Any] | None:
         row = (
             await self.session.execute(

@@ -6,6 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from mcp.server.transport_security import TransportSecuritySettings
 
+from app.agent.router import router as agent_router
 from app.core.config import get_settings
 from app.core.errors import AppError
 from app.core.logging import new_request_id
@@ -56,6 +57,7 @@ def create_app(token_resolver: TokenResolver | None = None) -> FastAPI:
     app.include_router(catalog_router)
     app.include_router(cart_router)
     app.include_router(orders_router)
+    app.include_router(agent_router)
 
     allowed_hosts = list(dict.fromkeys(settings.hosts_list() + ["testserver"]))
     mcp_app = mcp.streamable_http_app(
