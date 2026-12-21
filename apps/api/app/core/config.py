@@ -20,6 +20,7 @@ class Settings(BaseSettings):
     sim_stage_seconds: int = 30
     cookie_secure: bool = False
     eval_user_cap: int = 500
+    demo_mode: bool = False
 
     def origins_list(self) -> list[str]:
         return [o.strip() for o in self.allowed_origins.split(",") if o.strip()]

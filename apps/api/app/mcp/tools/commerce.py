@@ -32,11 +32,17 @@ ServiceFactory = Callable[[], AsyncIterator[MCPServices]]
 mcp_service_factory_var: ContextVar[ServiceFactory | None] = ContextVar(
     "mcp_service_factory", default=None
 )
+_default_service_factory: ServiceFactory | None = None
+
+
+def set_default_mcp_service_factory(factory: ServiceFactory | None) -> None:
+    global _default_service_factory
+    _default_service_factory = factory
 
 
 @asynccontextmanager
 async def default_services() -> AsyncIterator[MCPServices]:
-    override = mcp_service_factory_var.get()
+    override = mcp_service_factory_var.get() or _default_service_factory
     if override is not None:
         async with asynccontextmanager(override)() as svc:
             yield svc
