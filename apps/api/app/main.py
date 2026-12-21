@@ -14,6 +14,7 @@ from app.mcp.server import mcp
 from app.modules.auth.router import router as auth_router
 from app.modules.cart.router import router as cart_router
 from app.modules.catalog.router import router as catalog_router
+from app.modules.orders.router import router as orders_router
 from app.modules.profile.router import router as profile_router
 
 
@@ -54,6 +55,7 @@ def create_app(token_resolver: TokenResolver | None = None) -> FastAPI:
     app.include_router(profile_router)
     app.include_router(catalog_router)
     app.include_router(cart_router)
+    app.include_router(orders_router)
 
     allowed_hosts = list(dict.fromkeys(settings.hosts_list() + ["testserver"]))
     mcp_app = mcp.streamable_http_app(
