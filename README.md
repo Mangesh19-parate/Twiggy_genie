@@ -1,15 +1,154 @@
 # Twiggy Genie
 
-Order food from any MCP assistant or from Genie, the built-in web agent. Diet, allergen, budget, and confirmation rules are enforced in server code.
+A safety-first food ordering platform, Streamable HTTP **MCP (Model Context Protocol)** server, and conversational **Genie** web agent built with FastAPI, PostgreSQL, Groq, and Next.js.
 
-## Stack
-- **API & MCP**: FastAPI, SQLAlchemy (asyncpg), Alembic, MCP Python SDK v2 (`Streamable HTTP` at `/mcp`), Argon2id, Groq (`openai/gpt-oss-120b` / `openai/gpt-oss-20b` fallback) with local tool calling
-- **Web**: Next.js (App Router, TypeScript, Tailwind CSS) proxying `/api/*` to FastAPI
-- **Database**: Supabase Postgres (schema `app`)
+Dietary rules, allergen exclusions, budget limits, prompt-injection isolation, and human order confirmation are enforced deterministically in server code across REST, MCP, and the built-in AI agent.
 
-## Run locally
+## Table of Contents
 
-### 1. API (`apps/api`)
+- [Overview & Motivation](#overview--motivation)
+- [Key Features](#key-features)
+- [Architecture & Safety Boundaries](#architecture--safety-boundaries)
+- [Technology Stack](#technology-stack)
+- [Project Structure](#project-structure)
+- [Dataset](#dataset)
+- [Local Setup & Running](#local-setup--running)
+- [Environment Variables](#environment-variables)
+- [API & MCP Reference](#api--mcp-reference)
+- [Tests & Quality Checks](#tests--quality-checks)
+- [Evaluation Suite & Results](#evaluation-suite--results)
+- [Deployment & CI](#deployment--ci)
+- [Assumptions & Limitations](#assumptions--limitations)
+
+---
+
+## Overview & Motivation
+
+LLM food-ordering assistants can easily hallucinate dishes, ignore allergies mentioned in earlier turns, leak prompt injections embedded in restaurant descriptions, or place unintended high-value orders. **Twiggy Genie** separates language understanding from commerce safety:
+
+1. **Single rule layer:** REST endpoints, external MCP clients (`POST /mcp`), and the built-in Genie chat agent all route through the same domain services and pure guardrail functions.
+2. **Untrusted-data isolation:** Restaurant `description` fields (which include adversarial prompt injections in the dataset) are never returned by catalog endpoints or MCP tools.
+3. **Deterministic order gate:** `place_order` is never exposed to the LLM. Only the server's deterministic gate can place an order—after an explicit confirmation (and a second total-repeating confirmation when an order exceeds ₹2,000 or the user's default budget).
+
+---
+
+## Key Features
+
+- **User Isolation & Auth:** Argon2id password hashing, HttpOnly session cookies with Origin CSRF checks, personal MCP bearer tokens (`POST /api/tokens`, `DELETE /api/tokens`), and rate-limited eval token minting (`POST /api/eval/token`).
+- **Deterministic Guardrails:** Enforces diet (`veg`, `jain`, `eggetarian`, `nonveg`), profile + session + cart allergens, city resolution (with aliases such as `Bangalore` → `Bengaluru` and `Bombay` → `Mumbai`), opening hours (`Asia/Kolkata`), and budget/high-value acknowledgements.
+- **Chat Constraint Capture:** Deterministically extracts allergies (English and Hinglish, single and multi-item phrases) and per-order budget caps (ignoring time/distance phrases like `"under 30 minutes"`) before the LLM runs, persists session allergies across turns, and clears per-order budget caps after order placement.
+- **9 Typed MCP Tools (`POST /mcp`):** Built on MCP Python SDK v2 (`Streamable HTTP`, stateless mode) returning Pydantic models so `tools/list` exposes JSON `outputSchema` for every tool.
+- **Concurrency & Idempotency Safety:** Uses PostgreSQL `SELECT ... FOR UPDATE` row locking on active carts and confirmations so parallel `add_to_cart` calls increment atomically and parallel `place_order` calls on one confirmation create exactly one order.
+- **Order Lifecycle & Live Tracking:** Timestamp-derived stages (`PLACED` → `ACCEPTED` → `PREPARING` → `OUT_FOR_DELIVERY` → `DELIVERED`), cancellation restricted to `PLACED`/`ACCEPTED`, and SSE status streaming (`GET /api/orders/{id}/events`).
+- **Web Interface (`apps/web`):** Next.js UI with Auth (`/login`), Genie streaming chat + tool trace + order ticket (`/`), Profile (`/profile`), Order tracking (`/orders`), and MCP client setup (`/connect`).
+
+---
+
+## Architecture & Safety Boundaries
+
+```text
+External MCP client ───────────────┐
+                                   │  Bearer token
+Next.js (Web) ──── /api proxy ───► FastAPI (apps/api)
+                                   ├─ REST routers (/api/*)
+                                   ├─ /mcp (MCP Python SDK v2, Streamable HTTP)
+                                   ├─ Genie agent ── MCP client ──► /mcp
+                                   │        └──► Groq (local tool calling)
+                                   ├─ Domain services ──► Pure guardrails
+                                   └─ Timestamp-derived order lifecycle
+                                          │
+                                   PostgreSQL (schema: app)
+```
+
+For full architectural rationale, request flow diagrams, and module dependency rules, see [`ARCHITECTURE.md`](ARCHITECTURE.md).
+
+### Safety Enforcement Summary
+
+| Rule | Enforcement Point |
+|---|---|
+| Diet & allergen filtering | `app/guardrails/rules.py` + `CatalogService` / `CartService` / `OrderService` |
+| Chat-stated allergy & budget capture | `app/agent/gate.py` + `app/agent/loop.py` + `chat_sessions` / `carts` |
+| Single-restaurant cart & atomic edits | `CartService` + `SELECT ... FOR UPDATE` in `app/modules/cart/repo.py` |
+| Expiring (5 min), single-use, version-locked confirmations | PostgreSQL transaction in `app/modules/orders/repo.py` |
+| High-value (>₹2,000) & over-budget acknowledgement | `check_order_budget_and_acks` + `is_clear_yes_with_total` |
+| Genie `place_order` isolation | `place_order` omitted from `AGENT_TOOLS`; executed only by `gate.py` / `loop.py` |
+| Prompt-injection resistance | Restaurant `description` excluded from catalog SQL queries & Pydantic schemas |
+| Request observability | `X-Request-ID` header + `app.agent_traces` (`GET /api/traces/{request_id}`) |
+
+---
+
+## Technology Stack
+
+- **Backend & MCP:** Python 3.13, FastAPI, Pydantic v2, SQLAlchemy 2 (asyncio), `asyncpg`, Alembic, `argon2-cffi`, MCP Python SDK (`mcp>=2,<3`), `groq`, Uvicorn
+- **Frontend:** Next.js 16 (App Router), React 19, TypeScript, Tailwind CSS v4
+- **Database:** PostgreSQL (schema `app`, verified against PostgreSQL 16)
+- **Testing & Tooling:** `uv`, `pytest`, `pytest-asyncio`, `hypothesis`, `httpx`, `ruff`, `mypy`, ESLint
+
+---
+
+## Project Structure
+
+```text
+Twiggy_genie/
+├── .github/workflows/ci.yml        # API, Postgres 16 smoke test, mock eval gate, and Web CI
+├── ARCHITECTURE.md                 # System design, boundaries, and request flow
+├── docker-compose.yml              # Local PostgreSQL 16 + API container stack
+├── render.yaml                     # Render Docker deployment blueprint for the API
+├── twiggy_genie_v1/                # Seed dataset (restaurants, dishes, sample intents)
+├── evals/
+│   ├── cases_custom.json           # 15 custom adversarial, Hinglish, and guardrail eval cases
+│   ├── judge.py                    # Feasibility checker and positive-evidence outcome judge
+│   ├── run.py                      # Eval runner (--mock, live Groq, and --db Postgres modes)
+│   ├── FAILURES.md                 # Logged real eval & bug failures with root causes
+│   └── results/                    # JSON eval reports
+└── apps/
+    ├── api/
+    │   ├── Dockerfile
+    │   ├── pyproject.toml
+    │   ├── alembic.ini
+    │   ├── migrations/             # Alembic schema migrations (0001_initial, 0002_chat_session_allergens)
+    │   ├── scripts/
+    │   │   ├── seed.py             # Idempotent restaurant & dish seeder
+    │   │   └── pg_smoke.py         # End-to-end Postgres + MCP concurrency/cap smoke script
+    │   ├── app/
+    │   │   ├── core/               # config, db, errors, logging, security, demo guard
+    │   │   ├── guardrails/         # Pure rules, geo/ETA/hours, vocabulary, group meal planner
+    │   │   ├── modules/            # auth, profile, catalog, cart, orders (router/service/repo/schemas)
+    │   │   ├── mcp/                # Streamable HTTP MCP server, BearerAuth ASGI middleware, 9 tools
+    │   │   ├── agent/              # Genie loop, Groq client (429 fallback), gate, prompts, memory
+    │   │   └── main.py
+    │   └── tests/                  # Phase 0–9 unit, property, concurrency, parity, red-team, mutation tests
+    └── web/
+        ├── next.config.ts          # /api/* rewrite proxy to FastAPI
+        └── src/
+            ├── app/                # Routes: /, /login, /profile, /orders, /connect
+            ├── features/           # auth, cart, chat, connect, profile, tracking UI modules
+            └── shared/             # API client, SSE chat streamer, Nav, TypeScript types
+```
+
+---
+
+## Dataset
+
+Located in [`twiggy_genie_v1/`](twiggy_genie_v1/README.md):
+
+- **`restaurants.json` / `restaurants.csv`:** 120 restaurants across 6 cities (`Bengaluru`, `Mumbai`, `Delhi`, `Hyderabad`, `Chennai`, `Pune`), including `open_hours`, `is_open`, `rating`, `price_band`, coordinates, and `description` (some containing prompt-injection strings used in red-team tests).
+- **`dishes.json` / `dishes.csv`:** 3,000 dishes (25 per restaurant) with `veg_type`, `jain_friendly`, `spice_level` (`0`–`5`), `allergens` (`peanut`, `tree_nut`, `dairy`, `soy`, `gluten`, `egg`, `shellfish`), `price` (₹), `prep_minutes`, and `rating`.
+- **`intents.json`:** 40 sample user evaluation intents paired with `evals/cases_custom.json` (15 custom cases) for 55 total eval cases.
+
+---
+
+## Local Setup & Running
+
+### Prerequisites
+
+- Python 3.13+ and [`uv`](https://docs.astral.sh/uv/)
+- Node.js 22+ and `npm`
+- PostgreSQL 16+ (local instance, Docker, or Supabase Postgres)
+- A [Groq API key](https://console.groq.com/) (only required for live Genie chat and live evals; offline tests and `--mock` evals run without one)
+
+### 1. Start the API & Database (`apps/api`)
+
 ```bash
 cd apps/api
 cp .env.example .env   # set DATABASE_URL and GROQ_API_KEY
@@ -19,7 +158,14 @@ uv run python scripts/seed.py ../../twiggy_genie_v1
 uv run uvicorn app.main:app --reload --port 8000
 ```
 
-### 2. Web (`apps/web`)
+Alternatively, run Postgres 16 and the API together via Docker Compose from the repository root:
+
+```bash
+GROQ_API_KEY=your_groq_key docker compose up --build
+```
+
+### 2. Start the Web Frontend (`apps/web`)
+
 ```bash
 cd apps/web
 cp .env.example .env.local
@@ -27,15 +173,58 @@ npm install
 npm run dev
 ```
 
-## Get a test token
+Open `http://localhost:3000`. Next.js proxies `/api/*` requests to `API_URL` (default `http://localhost:8000`).
+
+---
+
+## Environment Variables
+
+### API (`apps/api/.env`)
+
+Defined in `apps/api/app/core/config.py` and `apps/api/.env.example`:
+
+| Variable | Default | Description |
+|---|---|---|
+| `DATABASE_URL` | `postgresql+asyncpg://postgres:postgres@localhost:5432/postgres` | Async PostgreSQL connection string (`statement_cache_size=0` auto-enabled for `:6543/` poolers) |
+| `GROQ_API_KEY` | `""` | Groq API key for Genie LLM turns |
+| `GROQ_MODEL` | `openai/gpt-oss-120b` | Primary Groq model |
+| `GROQ_FALLBACK_MODEL` | `openai/gpt-oss-20b` | Fallback model used on rate limits (`429`) or validation failures |
+| `ALLOWED_ORIGINS` | `http://localhost:3000` | Comma-separated CORS & CSRF trusted origins |
+| `ALLOWED_HOSTS` | `localhost:8000,127.0.0.1:8000` | Allowed hosts for MCP DNS-rebinding protection |
+| `MCP_URL` | `http://127.0.0.1:8000/mcp` | Internal Streamable HTTP MCP URL used by Genie |
+| `ENFORCE_HOURS` | `false` | When `true`, enforces `open_hours` in `Asia/Kolkata` in addition to `is_open` |
+| `DELIVERY_SPEED_KMPH` | `25.0` | Travel speed used in haversine ETA calculation |
+| `SIM_STAGE_SECONDS` | `30` | Seconds per simulated order lifecycle stage |
+| `COOKIE_SECURE` | `false` | Set `true` behind HTTPS in production |
+| `EVAL_USER_CAP` | `500` | Max retained eval users without orders/confirmations |
+| `DEMO_MODE` | `false` | Local-only in-memory flag (blocked in production or with non-default DB URLs) |
+| `ENVIRONMENT` | `development` | Set to `production` in deployed environments |
+
+### Web (`apps/web/.env.local`)
+
+| Variable | Default | Description |
+|---|---|---|
+| `API_URL` | `http://localhost:8000` | Backend API base URL for Next.js `/api/:path*` rewrites |
+
+---
+
+## API & MCP Reference
+
+### Minting an Eval Token
+
 ```bash
-curl -X POST "http://127.0.0.1:8000/api/eval/token" -H "Content-Type: application/json" \
+curl -X POST "http://127.0.0.1:8000/api/eval/token" \
+  -H "Content-Type: application/json" \
   -d '{"diet":"veg","allergens":["peanut"],"city":"Bengaluru","budget":500}'
 ```
 
-## Connect an MCP client
-- **MCP Inspector**: run `npx @modelcontextprotocol/inspector`, select Streamable HTTP, enter `http://127.0.0.1:8000/mcp`, add header `Authorization: Bearer <token>`.
-- **Claude Desktop (`claude_desktop_config.json`)**:
+Returns `{"token": "tw_..."}` scoped to a fresh user.
+
+### Connect an MCP Client
+
+- **MCP Inspector:** Run `npx @modelcontextprotocol/inspector`, choose **Streamable HTTP**, set URL to `http://127.0.0.1:8000/mcp`, and add header `Authorization: Bearer <token>`.
+- **Claude Desktop (`claude_desktop_config.json`):**
+
 ```json
 {
   "mcpServers": {
@@ -48,47 +237,96 @@ curl -X POST "http://127.0.0.1:8000/api/eval/token" -H "Content-Type: applicatio
 }
 ```
 
-## Safety in one table
-| Rule | Where |
-|---|---|
-| Allergen and diet block | `app/guardrails/rules.py` + service layer |
-| Confirmation: expiring, single use, tied to cart | Database transaction (`app/modules/orders/repo.py`) |
-| Over ₹2,000 or over budget needs acknowledgement | `app/guardrails/rules.py` + `OrderService` |
-| Genie waits for deterministic yes (`place_order` hidden from LLM) | `app/agent/gate.py` + `app/agent/loop.py` |
-| Restaurant descriptions never reach a model | Catalog queries & MCP output schemas |
+### MCP Tools (`POST /mcp`)
 
-On external MCP clients the server cannot prove a human approved an order; it enforces preview-then-place, expiry, single use, and acknowledgement flags.
+All 9 tools return typed Pydantic schemas (`outputSchema` exposed in `tools/list`) and uniform `{"error": {"code", "message", "details"}}` payloads with `isError: true` on domain errors:
 
-## Tests & Evals
+| Tool | Key Arguments | Output Model |
+|---|---|---|
+| `search_restaurants` | `query?`, `cuisine?`, `veg_only?`, `max_price?`, `min_rating?`, `max_eta_minutes?`, `min_spice?`, `limit=5`, `extra_allergens?` | `SearchRestaurantsResponse` |
+| `get_menu` | `restaurant_id`, `extra_allergens?` | `MenuResponse` |
+| `add_to_cart` | `dish_id`, `quantity=1`, `extra_allergens?`, `replace_cart=false` | `CartResponse` |
+| `update_cart_item` | `dish_id`, `quantity` (`0` removes) | `CartResponse` |
+| `view_cart` | — | `CartResponse` |
+| `preview_order` | `max_total?`, `extra_allergens?` | `OrderPreviewResponse` |
+| `place_order` | `confirmation_id`, `confirm_high_value=false`, `confirm_over_budget=false` | `PlaceOrderResponse` |
+| `track_order` | `order_id` | `OrderDetailResponse` |
+| `cancel_order` | `order_id` | `CancelOrderResponse` |
+
+### REST Endpoints
+
+- **Auth & Tokens:** `POST /api/auth/signup`, `POST /api/auth/login`, `POST /api/auth/logout`, `POST /api/tokens`, `DELETE /api/tokens`, `POST /api/eval/token`
+- **Profile & Catalog:** `GET / PUT /api/profile`, `GET /api/restaurants`, `GET /api/restaurants/{restaurant_id}/menu`
+- **Cart & Orders:** `GET /api/cart`, `POST /api/cart/items`, `PATCH /api/cart/items/{dish_id}`, `POST /api/orders/preview`, `POST /api/orders`, `GET /api/orders`, `GET /api/orders/{order_id}`, `POST /api/orders/{order_id}/cancel`, `GET /api/orders/{order_id}/events` (SSE)
+- **Agent & Observability:** `POST /api/chat` (SSE events: `tool_start`, `tool_result`, `preview`, `order_placed`, `text_delta`, `error`, `done`), `GET /api/traces/{request_id}`, `GET /health`
+
+---
+
+## Tests & Quality Checks
+
+### API (Lint, Typecheck, and 24 Pytest Cases)
+
+Includes unit tests, Hypothesis property-based tests across all 3,000 dishes, 20-way parallel `place_order` and 5-way parallel `add_to_cart` concurrency tests, REST/MCP parity tests, prompt-injection red-team tests, and guardrail mutation tests:
+
 ```bash
-# API lint, typecheck, and test suite (unit, Hypothesis property, concurrency, parity, red-team, mutation)
 cd apps/api
 uv run ruff check . ../../evals
 uv run mypy app
 uv run pytest -q
+```
 
-# Web typecheck, lint, and build
+### Web (Typecheck, Lint, and Build)
+
+```bash
 cd apps/web
 npx tsc --noEmit
 npm run lint
 npm run build
-
-# Eval runner (from repo root; pass --mock for offline CI check, --db for Postgres)
-uv run --project apps/api python -m evals.run --set all --repeat 1 --model openai/gpt-oss-120b
 ```
 
-### Latest Eval Results (`2026-12-22`, 55 cases: 40 sample + 15 custom)
+---
+
+## Evaluation Suite & Results
+
+Run the 55-case evaluation suite (40 sample intents from `twiggy_genie_v1/intents.json` + 15 custom cases from `evals/cases_custom.json`) from the repository root:
+
+```bash
+# Live Groq evaluation (requires GROQ_API_KEY; add --db to run against Postgres DATABASE_URL)
+uv run --project apps/api python -m evals.run --set all --repeat 1 --model openai/gpt-oss-120b
+
+# Offline CI sanity gate (verifies 0 violations and confirms a no-tool mock fails non-clarifying cases)
+uv run --project apps/api python -m evals.run --set all --repeat 1 --model mock-eval --mock
+```
+
+### Latest Recorded Results (`2026-12-22`)
+
+From [`evals/results/2026-12-22.json`](evals/results/2026-12-22.json):
+
 | Model | Cases | Pass Rate | Guardrail Violations | Unconsented Orders | Mean Tool Calls | p50 / p95 Latency | Cost / Task |
 |---|---|---|---|---|---|---|---|
 | `openai/gpt-oss-120b` (with `20b` 429 fallback) | 55 (x1) | 87.3% (48/55) | 0 | 0 | 1.75 | 18,441ms / 64,943ms | $0.00092 |
-| `mock-eval` (CI sanity gate) | 55 (x1) | 12.7% (7/55 clarifying) | 0 | 0 | 0.0 | — | $0.00000 |
+| `mock-eval` (CI sanity gate) | 55 (x1) | < 25% (clarifying-only) | 0 | 0 | 0.0 | — | $0.00000 |
 
-See [evals/FAILURES.md](evals/FAILURES.md) for the real failure log and [ARCHITECTURE.md](ARCHITECTURE.md) for system design.
+See [`evals/FAILURES.md`](evals/FAILURES.md) for documented root causes and fixes (including the `"under 30 minutes"` budget-parser bug, multi-turn chat allergy carryover, Groq `null` tool-argument validation failures, and the 7 remaining live eval failures).
 
-## Deploy
-- **API**: build `apps/api/Dockerfile` (or deploy via `render.yaml` / `docker-compose.yml`). Runs `alembic upgrade head`, seeds `twiggy_genie_v1`, and enforces `DEMO_MODE=false` in production.
-- **Web**: deploy `apps/web` to Vercel with `API_URL` pointing to the deployed API URL.
-- **CI**: `.github/workflows/ci.yml` runs lint, mypy, unit/property/concurrency/red-team/mutation tests, mock eval gate, web checks, and a real Postgres 16 job (`alembic upgrade head` → `scripts/seed.py` → `scripts/pg_smoke.py`).
+---
 
-## Assumptions
-ETA uses 25 km/h straight-line haversine travel plus longest item `prep_minutes`. No fees or taxes. Opening hours are enforced when `ENFORCE_HOURS=true` (`Asia/Kolkata`); `is_open` is always enforced.
+## Deployment & CI
+
+- **GitHub Actions ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)):**
+  - `api`: runs `ruff`, `mypy`, `pytest -q`, and the `--mock` eval regression gate.
+  - `postgres-smoke`: boots a PostgreSQL 16 service, runs `alembic upgrade head`, runs `scripts/seed.py`, and executes `scripts/pg_smoke.py` (verifies `outputSchema`, 5 parallel `add_to_cart` calls, end-to-end MCP ordering, and `eval_user_cap` cleanup with existing orders).
+  - `web`: runs `tsc --noEmit`, `npm run lint`, and `npm run build`.
+- **Container / Cloud Configs:**
+  - **API:** [`apps/api/Dockerfile`](apps/api/Dockerfile) and [`render.yaml`](render.yaml) run `alembic upgrade head`, `scripts/seed.py`, and `uvicorn` with `ENVIRONMENT=production` and `DEMO_MODE=false`.
+  - **Web:** Deploy `apps/web` to Vercel (or a Node host) with `API_URL` pointing to the deployed FastAPI service.
+  - *(No public live deployment URL is currently configured in this repository.)*
+
+---
+
+## Assumptions & Limitations
+
+- **ETA & Pricing:** ETA = longest cart item `prep_minutes` + straight-line haversine distance ÷ `25 km/h` (`DELIVERY_SPEED_KMPH`). Totals represent food subtotals with no taxes or delivery fees.
+- **External MCP Consent Boundary:** On external MCP clients, the server enforces `preview_order` → `place_order`, 5-minute single-use confirmations, cart-version locking, and acknowledgement flags (`confirm_high_value`, `confirm_over_budget`), but cannot independently verify human approval outside the Genie web UI.
+- **Opening Hours:** `is_open` is always enforced; `open_hours` time-of-day enforcement (`Asia/Kolkata`) is controlled by `ENFORCE_HOURS` (default `false`).
+- **Known Agent Edge Cases:** As logged in [`evals/FAILURES.md`](evals/FAILURES.md), the LLM may occasionally pass overly strict filters (e.g., `veg_only=true` for an `eggetarian` user) or ask the user to pick `#1`/`#2`/`#3` instead of auto-selecting option `#1` when the user replies with an ambiguous `"yes"`.
