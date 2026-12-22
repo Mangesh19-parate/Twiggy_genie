@@ -378,6 +378,7 @@ class DemoStore:
             "pending_confirmation_id": None,
             "summary": None,
             "request_max_total": None,
+            "extra_allergens": [],
             "created_at": datetime.now(UTC),
         }
         self.chat_sessions[sid] = s
@@ -393,6 +394,11 @@ class DemoStore:
         self, session_id: uuid.UUID, max_total: int | None
     ) -> None:
         self.chat_sessions[session_id]["request_max_total"] = max_total
+
+    async def set_extra_allergens(
+        self, session_id: uuid.UUID, allergens: list[str]
+    ) -> None:
+        self.chat_sessions[session_id]["extra_allergens"] = list(allergens)
 
     async def append_message(
         self, session_id: uuid.UUID, role: str, content: dict[str, Any]

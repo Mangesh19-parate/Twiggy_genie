@@ -1,0 +1,24 @@
+services:
+  - type: web
+    name: twiggy-genie-api
+    runtime: docker
+    dockerfilePath: apps/api/Dockerfile
+    dockerContext: .
+    healthCheckPath: /health
+    envVars:
+      - key: ENVIRONMENT
+        value: production
+      - key: DEMO_MODE
+        value: "false"
+      - key: DATABASE_URL
+        sync: false
+      - key: GROQ_API_KEY
+        sync: false
+      - key: ALLOWED_ORIGINS
+        sync: false
+      - key: ALLOWED_HOSTS
+        sync: false
+      - key: MCP_URL
+        value: http://127.0.0.1:10000/mcp
+      - key: COOKIE_SECURE
+        value: "true"

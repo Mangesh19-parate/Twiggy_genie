@@ -3,7 +3,7 @@ import json
 from dataclasses import dataclass, field
 from typing import Any, Protocol, cast
 
-from groq import AsyncGroq, RateLimitError
+from groq import AsyncGroq, BadRequestError, RateLimitError
 
 from app.core.config import get_settings
 from app.core.errors import AppError
@@ -125,6 +125,16 @@ class GroqLLMClient:
                         f"Genie is busy. Retry in {last_retry_after} seconds.",
                         status_code=429,
                         details={"retry_after": last_retry_after},
+                    ) from err
+                except BadRequestError as err:
+                    if attempt == 0:
+                        continue
+                    if idx + 1 < len(candidates):
+                        break
+                    raise AppError(
+                        "LLM_ERROR",
+                        "Model tool call failed validation; please rephrase.",
+                        status_code=502,
                     ) from err
 
         raise AppError(

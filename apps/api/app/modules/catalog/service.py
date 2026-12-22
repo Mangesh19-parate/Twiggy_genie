@@ -1,3 +1,4 @@
+import re
 import uuid
 from typing import Any, Protocol
 
@@ -5,11 +6,66 @@ from app.core.config import get_settings
 from app.core.errors import AppError
 from app.guardrails.geo import compute_eta_minutes, is_open_now
 from app.guardrails.rules import check_dish_allowed
+from app.guardrails.vocabulary import normalize_allergens
 from app.modules.catalog.schemas import (
     DishOut,
     MenuResponse,
     RestaurantOut,
     SearchRestaurantsResponse,
+)
+
+_STOP_WORDS = frozenset(
+    {
+        "something",
+        "anything",
+        "food",
+        "dish",
+        "dishes",
+        "meal",
+        "me",
+        "a",
+        "an",
+        "the",
+        "some",
+        "please",
+        "order",
+        "get",
+        "find",
+        "want",
+        "for",
+        "with",
+        "good",
+        "nice",
+        "tasty",
+        "light",
+        "mild",
+        "hot",
+    }
+)
+_SPICE_WORDS = frozenset({"spicy", "teekha", "tikha", "masaledar"})
+_DESSERT_WORDS = frozenset({"sweet", "dessert", "desserts", "meetha", "mithai"})
+_DESSERT_DISH_TOKENS = (
+    "jamun",
+    "halwa",
+    "kheer",
+    "payasam",
+    "rasmalai",
+    "kulfi",
+    "barfi",
+    "ladoo",
+    "jalebi",
+    "brownie",
+    "cake",
+    "ice",
+    "pudding",
+    "sweet",
+    "dessert",
+    "custard",
+    "falooda",
+    "phirni",
+    "rabri",
+    "shrikhand",
+    "modak",
 )
 
 
@@ -46,6 +102,25 @@ def _dish_to_out(d: dict[str, Any], allowed: bool, reason: str | None) -> DishOu
     )
 
 
+def _parse_query(
+    query: str | None, min_spice: int | None
+) -> tuple[list[str], int | None, bool]:
+    if not query:
+        return [], min_spice, False
+    raw_tokens = re.findall(r"[a-z0-9]+", query.lower())
+    eff_spice = min_spice
+    wants_dessert = False
+    kept: list[str] = []
+    for tok in raw_tokens:
+        if tok in _SPICE_WORDS:
+            eff_spice = max(eff_spice or 0, 3)
+        elif tok in _DESSERT_WORDS:
+            wants_dessert = True
+        elif tok not in _STOP_WORDS:
+            kept.append(tok)
+    return kept, eff_spice, wants_dessert
+
+
 class CatalogService:
     def __init__(
         self,
@@ -58,7 +133,7 @@ class CatalogService:
         self.cart_repo = cart_repo
 
     async def _user_context(
-        self, user_id: uuid.UUID
+        self, user_id: uuid.UUID, extra_allergens: list[str] | None = None
     ) -> tuple[dict[str, Any], set[str]]:
         profile = await self.profile_repo.get_profile(user_id)
         if profile is None:
@@ -67,6 +142,8 @@ class CatalogService:
         blocked = set(profile["allergens"])
         if cart:
             blocked.update(cart.get("extra_allergens", []))
+        if extra_allergens:
+            blocked.update(normalize_allergens(extra_allergens))
         return profile, blocked
 
     async def search_restaurants(
@@ -80,12 +157,13 @@ class CatalogService:
         max_eta_minutes: int | None = None,
         min_spice: int | None = None,
         limit: int = 5,
+        extra_allergens: list[str] | None = None,
     ) -> SearchRestaurantsResponse:
         settings = get_settings()
-        profile, blocked = await self._user_context(user_id)
+        profile, blocked = await self._user_context(user_id, extra_allergens)
         restaurants = await self.catalog_repo.list_restaurants_in_city(profile["city"])
 
-        q = query.strip().lower() if query else None
+        q_tokens, eff_min_spice, wants_dessert = _parse_query(query, min_spice)
         c_filter = cuisine.strip().lower() if cuisine else None
 
         candidate_rests: list[dict[str, Any]] = []
@@ -105,9 +183,9 @@ class CatalogService:
 
         results: list[RestaurantOut] = []
         for r in candidate_rests:
-            rest_matches_q = bool(
-                q and (q in r["name"].lower() or q in r["cuisine"].lower())
-            )
+            rest_text = f"{r['name']} {r['cuisine']}".lower()
+            rest_matches_q = bool(q_tokens and all(t in rest_text for t in q_tokens))
+            rest_is_dessert = "dessert" in r["cuisine"].lower()
             opened, _ = is_open_now(
                 bool(r["is_open"]), r["open_hours"], settings.enforce_hours
             )
@@ -128,9 +206,15 @@ class CatalogService:
                     continue
                 if max_price is not None and int(d["price"]) > max_price:
                     continue
-                if min_spice is not None and int(d["spice_level"]) < min_spice:
+                if eff_min_spice is not None and int(d["spice_level"]) < eff_min_spice:
                     continue
-                if q and not rest_matches_q and q not in d["name"].lower():
+                dish_text = f"{d['name']} {rest_text}".lower()
+                if q_tokens and not rest_matches_q and not all(t in dish_text for t in q_tokens):
+                    continue
+                if wants_dessert and not (
+                    rest_is_dessert
+                    or any(w in d["name"].lower() for w in _DESSERT_DISH_TOKENS)
+                ):
                     continue
                 eta = compute_eta_minutes(
                     int(d["prep_minutes"]),
@@ -173,14 +257,47 @@ class CatalogService:
 
         results.sort(key=lambda x: (not x.is_open, -(x.rating or 0.0), x.eta_minutes, x.id))
         capped = max(1, min(limit, 5))
-        return SearchRestaurantsResponse(restaurants=results[:capped])
+        hint: str | None = None
+        if not results:
+            cuisines = sorted({r["cuisine"] for r in restaurants if r["is_open"]})
+            hint = (
+                f"No matching options in {profile['city']}"
+                f"{f' for {query!r}' if query else ''}. "
+                f"Available cuisines: {', '.join(cuisines)}."
+                if cuisines
+                else f"No matching options in {profile['city']}."
+            )
+        return SearchRestaurantsResponse(restaurants=results[:capped], hint=hint)
 
-    async def get_menu(self, user_id: uuid.UUID, restaurant_id: str) -> MenuResponse:
+    async def get_menu(
+        self,
+        user_id: uuid.UUID,
+        restaurant_id: str,
+        extra_allergens: list[str] | None = None,
+    ) -> MenuResponse:
         settings = get_settings()
-        profile, blocked = await self._user_context(user_id)
+        profile, blocked = await self._user_context(user_id, extra_allergens)
         rest = await self.catalog_repo.get_restaurant(restaurant_id)
         if rest is None:
-            raise AppError("NOT_FOUND", f"Restaurant {restaurant_id} not found.", status_code=404)
+            city_rests = await self.catalog_repo.list_restaurants_in_city(profile["city"])
+            q_low = restaurant_id.strip().lower()
+            close = [
+                f"{r['id']} ({r['name']})"
+                for r in city_rests
+                if q_low in r["name"].lower() or q_low in r["cuisine"].lower()
+            ][:3]
+            if not close:
+                close = [f"{r['id']} ({r['name']})" for r in city_rests if r["is_open"]][:3]
+            hint = (
+                f" Use search_restaurants or try: {', '.join(close)}."
+                if close
+                else " Use search_restaurants to find valid restaurant IDs."
+            )
+            raise AppError(
+                "NOT_FOUND",
+                f"Restaurant {restaurant_id} not found in {profile['city']}.{hint}",
+                status_code=404,
+            )
 
         raw_dishes = await self.catalog_repo.list_dishes_for_restaurants([restaurant_id])
         dishes_out: list[DishOut] = []

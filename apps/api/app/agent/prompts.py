@@ -23,20 +23,28 @@ def build_context_note(
     cart: dict[str, Any] | None,
     request_max_total: int | None,
     usual_summary: str | None = None,
+    session_allergens: list[str] | None = None,
 ) -> str:
     allergens = ", ".join(profile.get("allergens") or []) or "none"
-    extra = ", ".join((cart or {}).get("extra_allergens") or []) or "none"
+    extra = ", ".join(
+        dict.fromkeys(
+            [*(cart or {}).get("extra_allergens", []), *(session_allergens or [])]
+        )
+    ) or "none"
     budget = profile.get("default_budget")
     cart_items = (cart or {}).get("items") or []
-    cart_desc = (
-        f"{len(cart_items)} item(s), total ₹{cart['total']}"
-        if cart and cart_items
-        else "empty"
-    )
+    if cart and cart_items:
+        item_parts = ", ".join(
+            f"{it['quantity']}x {it['name']} (dish_id={it['dish_id']}, ₹{it['line_total']})"
+            for it in cart_items
+        )
+        cart_desc = f"{item_parts}; total ₹{cart['total']}"
+    else:
+        cart_desc = "empty"
     parts = [
         f"User profile: city={profile['city']}, diet={profile['diet']}, "
         f"profile_allergens=[{allergens}], default_budget={budget}, "
-        f"cart_extra_allergens=[{extra}], request_max_total={request_max_total}.",
+        f"session_extra_allergens=[{extra}], request_max_total={request_max_total}.",
         f"Current server cart: {cart_desc}.",
     ]
     if usual_summary:

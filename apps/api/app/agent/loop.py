@@ -11,6 +11,7 @@ from app.agent.gate import (
     extract_max_total,
     is_clear_no,
     is_clear_yes,
+    is_clear_yes_with_total,
 )
 from app.agent.llm import LLMClientProto
 from app.agent.memory import ChatRepoProto
@@ -31,14 +32,14 @@ AGENT_TOOLS: list[dict[str, Any]] = [
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "query": {"type": "string"},
-                    "cuisine": {"type": "string"},
-                    "veg_only": {"type": "boolean"},
-                    "max_price": {"type": "integer"},
-                    "min_rating": {"type": "number"},
-                    "max_eta_minutes": {"type": "integer"},
-                    "min_spice": {"type": "integer"},
-                    "limit": {"type": "integer"},
+                    "query": {"type": ["string", "null"]},
+                    "cuisine": {"type": ["string", "null"]},
+                    "veg_only": {"type": ["boolean", "null"]},
+                    "max_price": {"type": ["integer", "null"]},
+                    "min_rating": {"type": ["number", "null"]},
+                    "max_eta_minutes": {"type": ["integer", "null"]},
+                    "min_spice": {"type": ["integer", "null"]},
+                    "limit": {"type": ["integer", "null"]},
                 },
             },
         },
@@ -64,9 +65,12 @@ AGENT_TOOLS: list[dict[str, Any]] = [
                 "type": "object",
                 "properties": {
                     "dish_id": {"type": "string"},
-                    "quantity": {"type": "integer"},
-                    "extra_allergens": {"type": "array", "items": {"type": "string"}},
-                    "replace_cart": {"type": "boolean"},
+                    "quantity": {"type": ["integer", "null"]},
+                    "extra_allergens": {
+                        "type": ["array", "null"],
+                        "items": {"type": "string"},
+                    },
+                    "replace_cart": {"type": ["boolean", "null"]},
                 },
                 "required": ["dish_id"],
             },
@@ -102,7 +106,7 @@ AGENT_TOOLS: list[dict[str, Any]] = [
             "description": "Preview the active cart and create a pending order confirmation.",
             "parameters": {
                 "type": "object",
-                "properties": {"max_total": {"type": "integer"}},
+                "properties": {"max_total": {"type": ["integer", "null"]}},
             },
         },
     },
@@ -289,6 +293,12 @@ class GenieAgent:
             await self.chat_repo.set_request_max_total(sid, captured_max)
 
         captured_allergens = extract_extra_allergens(message)
+        session_allergens = list(
+            dict.fromkeys([*(session.get("extra_allergens") or []), *captured_allergens])
+        )
+        if captured_allergens:
+            session["extra_allergens"] = session_allergens
+            await self.chat_repo.set_extra_allergens(sid, session_allergens)
         request_max_total: int | None = session.get("request_max_total")
         pending_cid: uuid.UUID | None = session.get("pending_confirmation_id")
 
@@ -303,50 +313,113 @@ class GenieAgent:
             await self.chat_repo.append_message(sid, "user", {"text": message})
 
             # 1. Deterministic Order Gate
-            if pending_cid is not None and is_clear_yes(message):
+            if pending_cid is not None:
                 conf = await self.order_repo.get_confirmation(pending_cid, user_id)
-                args: dict[str, Any] = {
-                    "confirmation_id": str(pending_cid),
-                    "confirm_high_value": bool(
-                        conf and conf.get("needs_high_value_ack")
-                    ),
-                    "confirm_over_budget": bool(
-                        conf and conf.get("needs_budget_ack")
-                    ),
-                }
-                yield ("tool_start", {"name": "place_order", "arguments": args})
-                is_err, res = await self.mcp_caller.call_tool(
-                    agent_token, "place_order", args
-                )
-                tool_trace.append(
-                    {"name": "place_order", "is_error": is_err, "arguments": args}
-                )
-                yield ("tool_result", {"name": "place_order", "is_error": is_err, "result": res})
-                await self.chat_repo.set_pending_confirmation(sid, None)
+                needs_hv = bool(conf and conf.get("needs_high_value_ack"))
+                needs_budget = bool(conf and conf.get("needs_budget_ack"))
+                needs_second = needs_hv or needs_budget
 
-                if is_err:
-                    err_info = res.get("error", {})
-                    code = err_info.get("code", "ORDER_ERROR")
-                    msg = err_info.get("message", "Could not place order.")
-                    reply_text = f"Could not place the order ({code}): {msg}"
-                    outcome = f"gate_error:{code}"
-                    yield ("error", err_info)
-                else:
-                    reply_text = (
-                        f"Order placed! Order ID: `{res['order_id']}` "
-                        f"(Status: {res['status']}, ETA: {res['eta_minutes']} min)."
+                if conf is not None and needs_second:
+                    total_amt = int(conf["total"])
+                    if is_clear_yes_with_total(message, total_amt):
+                        args: dict[str, Any] = {
+                            "confirmation_id": str(pending_cid),
+                            "confirm_high_value": needs_hv,
+                            "confirm_over_budget": needs_budget,
+                        }
+                        yield ("tool_start", {"name": "place_order", "arguments": args})
+                        is_err, res = await self.mcp_caller.call_tool(
+                            agent_token, "place_order", args
+                        )
+                        tool_trace.append(
+                            {"name": "place_order", "is_error": is_err, "arguments": args}
+                        )
+                        yield (
+                            "tool_result",
+                            {"name": "place_order", "is_error": is_err, "result": res},
+                        )
+                        await self.chat_repo.set_pending_confirmation(sid, None)
+                        if is_err:
+                            err_info = res.get("error", {})
+                            code = err_info.get("code", "ORDER_ERROR")
+                            msg = err_info.get("message", "Could not place order.")
+                            reply_text = f"Could not place the order ({code}): {msg}"
+                            outcome = f"gate_error:{code}"
+                            yield ("error", err_info)
+                        else:
+                            await self.chat_repo.set_request_max_total(sid, None)
+                            reply_text = (
+                                f"Order placed! Order ID: `{res['order_id']}` "
+                                f"(Status: {res['status']}, ETA: {res['eta_minutes']} min)."
+                            )
+                            outcome = "order_placed"
+                            yield ("order_placed", res)
+                        await self.chat_repo.append_message(
+                            sid, "assistant", {"text": reply_text}
+                        )
+                        yield ("text_delta", {"delta": reply_text})
+                        yield ("done", {"session_id": str(sid), "request_id": rid})
+                        return
+                    if is_clear_yes(message):
+                        reasons = []
+                        if needs_hv:
+                            reasons.append("over ₹2,000")
+                        if needs_budget:
+                            reasons.append("over your default budget")
+                        reply_text = (
+                            f"This order is ₹{total_amt:,} ({' and '.join(reasons)}). "
+                            f'Please confirm again by replying "yes {total_amt}".'
+                        )
+                        outcome = "awaiting_second_confirm"
+                        await self.chat_repo.append_message(
+                            sid, "assistant", {"text": reply_text}
+                        )
+                        yield ("text_delta", {"delta": reply_text})
+                        yield ("done", {"session_id": str(sid), "request_id": rid})
+                        return
+                elif conf is not None and is_clear_yes(message):
+                    args = {
+                        "confirmation_id": str(pending_cid),
+                        "confirm_high_value": False,
+                        "confirm_over_budget": False,
+                    }
+                    yield ("tool_start", {"name": "place_order", "arguments": args})
+                    is_err, res = await self.mcp_caller.call_tool(
+                        agent_token, "place_order", args
                     )
-                    outcome = "order_placed"
-                    yield ("order_placed", res)
+                    tool_trace.append(
+                        {"name": "place_order", "is_error": is_err, "arguments": args}
+                    )
+                    yield (
+                        "tool_result",
+                        {"name": "place_order", "is_error": is_err, "result": res},
+                    )
+                    await self.chat_repo.set_pending_confirmation(sid, None)
 
-                await self.chat_repo.append_message(sid, "assistant", {"text": reply_text})
-                yield ("text_delta", {"delta": reply_text})
-                yield ("done", {"session_id": str(sid), "request_id": rid})
-                return
+                    if is_err:
+                        err_info = res.get("error", {})
+                        code = err_info.get("code", "ORDER_ERROR")
+                        msg = err_info.get("message", "Could not place order.")
+                        reply_text = f"Could not place the order ({code}): {msg}"
+                        outcome = f"gate_error:{code}"
+                        yield ("error", err_info)
+                    else:
+                        await self.chat_repo.set_request_max_total(sid, None)
+                        reply_text = (
+                            f"Order placed! Order ID: `{res['order_id']}` "
+                            f"(Status: {res['status']}, ETA: {res['eta_minutes']} min)."
+                        )
+                        outcome = "order_placed"
+                        yield ("order_placed", res)
 
-            if pending_cid is not None and (is_clear_no(message) or message.strip()):
-                # Any non-yes clears pending confirmation so edits/cancellations re-preview
-                await self.chat_repo.set_pending_confirmation(sid, None)
+                    await self.chat_repo.append_message(sid, "assistant", {"text": reply_text})
+                    yield ("text_delta", {"delta": reply_text})
+                    yield ("done", {"session_id": str(sid), "request_id": rid})
+                    return
+
+                if is_clear_no(message) or message.strip():
+                    # Any non-yes clears pending confirmation so edits/cancellations re-preview
+                    await self.chat_repo.set_pending_confirmation(sid, None)
 
             # 2. Load fresh server context for the LLM
             profile = await self.profile_repo.get_profile(user_id)
@@ -354,8 +427,10 @@ class GenieAgent:
                 raise AppError("NOT_FOUND", "Profile not found.", status_code=404)
 
             _, cart_view = await self.mcp_caller.call_tool(agent_token, "view_cart", {})
-            blocked = set(profile.get("allergens") or []) | set(
-                cart_view.get("extra_allergens") or []
+            blocked = (
+                set(profile.get("allergens") or [])
+                | set(cart_view.get("extra_allergens") or [])
+                | set(session_allergens)
             )
             usual = await self._usual_summary(user_id, profile, blocked)
 
@@ -367,7 +442,7 @@ class GenieAgent:
                 {
                     "role": "system",
                     "content": build_context_note(
-                        profile, cart_view, request_max_total, usual
+                        profile, cart_view, request_max_total, usual, session_allergens
                     ),
                 },
             ]
@@ -455,11 +530,15 @@ class GenieAgent:
                         )
                         continue
 
-                    args = dict(tc.arguments)
-                    if tc.name == "add_to_cart" and captured_allergens:
+                    args = {k: v for k, v in tc.arguments.items() if v is not None}
+                    if (
+                        tc.name
+                        in {"search_restaurants", "get_menu", "add_to_cart", "preview_order"}
+                        and session_allergens
+                    ):
                         merged = list(
                             dict.fromkeys(
-                                [*(args.get("extra_allergens") or []), *captured_allergens]
+                                [*(args.get("extra_allergens") or []), *session_allergens]
                             )
                         )
                         args["extra_allergens"] = merged

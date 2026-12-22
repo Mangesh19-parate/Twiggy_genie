@@ -61,6 +61,11 @@ def create_app(token_resolver: TokenResolver | None = None) -> FastAPI:
     app.include_router(agent_router)
 
     if settings.demo_mode and token_resolver is None:
+        if settings.environment.lower() == "production" or (
+            settings.database_url
+            != "postgresql+asyncpg://postgres:postgres@localhost:5432/postgres"
+        ):
+            raise RuntimeError("DEMO_MODE cannot be enabled in production.")
         demo_store = configure_demo_app(app)
 
         async def _demo_resolver(raw: str):

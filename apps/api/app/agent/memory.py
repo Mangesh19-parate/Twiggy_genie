@@ -16,6 +16,9 @@ class ChatRepoProto(Protocol):
     async def set_request_max_total(
         self, session_id: uuid.UUID, max_total: int | None
     ) -> None: ...
+    async def set_extra_allergens(
+        self, session_id: uuid.UUID, allergens: list[str]
+    ) -> None: ...
     async def append_message(
         self, session_id: uuid.UUID, role: str, content: dict[str, Any]
     ) -> None: ...
@@ -52,7 +55,7 @@ class ChatRepo:
                 await self.session.execute(
                     text(
                         "select id, user_id, pending_confirmation_id, summary, "
-                        "request_max_total, created_at "
+                        "request_max_total, extra_allergens, created_at "
                         "from app.chat_sessions where id = :id and user_id = :uid"
                     ),
                     {"id": session_id, "uid": user_id},
@@ -66,7 +69,7 @@ class ChatRepo:
                 text(
                     "insert into app.chat_sessions (user_id) values (:uid) "
                     "returning id, user_id, pending_confirmation_id, summary, "
-                    "request_max_total, created_at"
+                    "request_max_total, extra_allergens, created_at"
                 ),
                 {"uid": user_id},
             )
@@ -89,6 +92,14 @@ class ChatRepo:
         await self.session.execute(
             text("update app.chat_sessions set request_max_total = :mt where id = :sid"),
             {"sid": session_id, "mt": max_total},
+        )
+
+    async def set_extra_allergens(
+        self, session_id: uuid.UUID, allergens: list[str]
+    ) -> None:
+        await self.session.execute(
+            text("update app.chat_sessions set extra_allergens = :allergens where id = :sid"),
+            {"sid": session_id, "allergens": allergens},
         )
 
     async def append_message(

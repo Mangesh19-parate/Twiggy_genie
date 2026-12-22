@@ -107,7 +107,8 @@ async def test_all_9_mcp_tools_end_to_end_and_errors(mcp_app) -> None:
                 },
                 json={"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}},
             )
-            names = {t["name"] for t in _parse_mcp_json(list_resp)["result"]["tools"]}
+            tools = _parse_mcp_json(list_resp)["result"]["tools"]
+            names = {t["name"] for t in tools}
             assert names == {
                 "search_restaurants",
                 "get_menu",
@@ -119,6 +120,26 @@ async def test_all_9_mcp_tools_end_to_end_and_errors(mcp_app) -> None:
                 "track_order",
                 "cancel_order",
             }
+            for t in tools:
+                assert isinstance(t.get("outputSchema"), dict)
+                assert t["outputSchema"].get("type") == "object"
+
+            # search_restaurants ("something spicy") & unknown restaurant hint
+            err, spicy_res = await _mcp_call(
+                client, token, "search_restaurants", {"query": "something spicy"}
+            )
+            assert err is False and len(spicy_res["restaurants"]) >= 1
+            assert all(
+                d["spice_level"] >= 3
+                for r in spicy_res["restaurants"]
+                for d in r["matching_dishes"]
+            )
+            err, unk_menu = await _mcp_call(
+                client, token, "get_menu", {"restaurant_id": "Spice House 7"}
+            )
+            assert err is True
+            assert unk_menu["error"]["code"] == "NOT_FOUND"
+            assert "search_restaurants" in unk_menu["error"]["message"]
 
             # search_restaurants & get_menu
             err, s_res = await _mcp_call(

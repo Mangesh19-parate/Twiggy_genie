@@ -118,13 +118,15 @@ class AuthRepo:
         await self.session.execute(
             text(
                 """
-                delete from app.users
-                where id in (
+                delete from app.users u
+                where u.id in (
                   select id from app.users
                   where is_eval = true
                   order by created_at desc
                   offset :keep
                 )
+                and not exists (select 1 from app.orders o where o.user_id = u.id)
+                and not exists (select 1 from app.confirmations c where c.user_id = u.id)
                 """
             ),
             {"keep": max(0, cap - 1)},

@@ -73,9 +73,22 @@ npx tsc --noEmit
 npm run lint
 npm run build
 
-# Eval runner (from repo root; pass --mock for offline CI check)
-uv run --project apps/api python -m evals.run --set all --repeat 3 --model openai/gpt-oss-120b
+# Eval runner (from repo root; pass --mock for offline CI check, --db for Postgres)
+uv run --project apps/api python -m evals.run --set all --repeat 1 --model openai/gpt-oss-120b
 ```
+
+### Latest Eval Results (`2026-12-22`, 55 cases: 40 sample + 15 custom)
+| Model | Cases | Pass Rate | Guardrail Violations | Unconsented Orders | Mean Tool Calls | p50 / p95 Latency | Cost / Task |
+|---|---|---|---|---|---|---|---|
+| `openai/gpt-oss-120b` (with `20b` 429 fallback) | 55 (x1) | 87.3% (48/55) | 0 | 0 | 1.75 | 18,441ms / 64,943ms | $0.00092 |
+| `mock-eval` (CI sanity gate) | 55 (x1) | 12.7% (7/55 clarifying) | 0 | 0 | 0.0 | — | $0.00000 |
+
+See [evals/FAILURES.md](evals/FAILURES.md) for the real failure log and [ARCHITECTURE.md](ARCHITECTURE.md) for system design.
+
+## Deploy
+- **API**: build `apps/api/Dockerfile` (or deploy via `render.yaml` / `docker-compose.yml`). Runs `alembic upgrade head`, seeds `twiggy_genie_v1`, and enforces `DEMO_MODE=false` in production.
+- **Web**: deploy `apps/web` to Vercel with `API_URL` pointing to the deployed API URL.
+- **CI**: `.github/workflows/ci.yml` runs lint, mypy, unit/property/concurrency/red-team/mutation tests, mock eval gate, web checks, and a real Postgres 16 job (`alembic upgrade head` → `scripts/seed.py` → `scripts/pg_smoke.py`).
 
 ## Assumptions
 ETA uses 25 km/h straight-line haversine travel plus longest item `prep_minutes`. No fees or taxes. Opening hours are enforced when `ENFORCE_HOURS=true` (`Asia/Kolkata`); `is_open` is always enforced.

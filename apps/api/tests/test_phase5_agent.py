@@ -11,9 +11,11 @@ from app.agent.gate import (
     extract_max_total,
     is_clear_no,
     is_clear_yes,
+    is_clear_yes_with_total,
 )
 from app.agent.llm import LLMResponse, LLMToolCall
 from app.agent.loop import AGENT_TOOLS, GenieAgent, MCPHttpCaller
+from app.agent.prompts import build_context_note
 from app.agent.router import get_chat_repo
 from app.core.security import hash_token
 from app.main import create_app
@@ -61,6 +63,7 @@ class InMemoryAgentStore(InMemoryFullStore):
             "pending_confirmation_id": None,
             "summary": None,
             "request_max_total": None,
+            "extra_allergens": [],
             "created_at": datetime.now(UTC),
         }
         self.chat_sessions[sid] = s
@@ -76,6 +79,11 @@ class InMemoryAgentStore(InMemoryFullStore):
         self, session_id: uuid.UUID, max_total: int | None
     ) -> None:
         self.chat_sessions[session_id]["request_max_total"] = max_total
+
+    async def set_extra_allergens(
+        self, session_id: uuid.UUID, allergens: list[str]
+    ) -> None:
+        self.chat_sessions[session_id]["extra_allergens"] = list(allergens)
 
     async def append_message(
         self, session_id: uuid.UUID, role: str, content: dict[str, Any]
@@ -143,24 +151,77 @@ class ScriptedLLM:
 
 def test_gate_matchers_and_extractors() -> None:
     assert is_clear_yes("yes") is True
+    assert is_clear_yes("Yes, place it") is True
+    assert is_clear_yes("yes! 👍") is True
     assert is_clear_yes("Haan!") is True
+    assert is_clear_yes("haan, kar do") is True
     assert is_clear_yes("haanji") is True
     assert is_clear_yes("no") is False
     assert is_clear_yes("nahi") is False
+    assert is_clear_yes("yes?") is False
     assert is_clear_yes("yes but make it two") is False
     assert is_clear_yes("ok what about dosa") is False
     assert is_clear_no("nahi cancel") is True
 
+    assert is_clear_yes_with_total("yes 3430", 3430) is True
+    assert is_clear_yes_with_total("Confirm ₹3,430!", 3430) is True
+    assert is_clear_yes_with_total("haan 3430 kar do", 3430) is True
+    assert is_clear_yes_with_total("ok", 3430) is False
+    assert is_clear_yes_with_total("yes", 3430) is False
+    assert is_clear_yes_with_total("3430", 3430) is False
+    assert is_clear_yes_with_total("yes 1234", 3430) is False
+
     assert extract_max_total("something spicy under ₹300") == 300
     assert extract_max_total("below rs 1,200 please") == 1200
     assert extract_max_total("500 ke andar") == 500
+    assert extract_max_total("under 2k") == 2000
+    assert extract_max_total("under 1.5k") == 1500
+    assert extract_max_total("under 300 that arrives in 30 minutes") == 300
+    assert extract_max_total("under 30 minutes") is None
+    assert extract_max_total("under 30 mins") is None
+    assert extract_max_total("within 2 hours") is None
+    assert extract_max_total("under 5 km") is None
     assert extract_max_total("something tasty") is None
 
-    assert extract_extra_allergens("no peanuts and allergic to dairy") == [
-        "peanut",
-        "dairy",
+    allergen_cases = [
+        ("I have a peanut allergy", ["peanut"]),
+        ("I'm soy allergic", ["soy"]),
+        ("no peanuts or dairy", ["peanut", "dairy"]),
+        ("I'm allergic to peanuts and soy", ["peanut", "soy"]),
+        ("no peanuts and allergic to dairy", ["peanut", "dairy"]),
+        ("without nuts", ["peanut", "tree_nut"]),
+        ("dairy-free", ["dairy"]),
+        ("gluten free please", ["gluten"]),
+        ("lactose intolerant", ["dairy"]),
+        ("avoiding shellfish and eggs", ["shellfish", "egg"]),
+        ("skip wheat and soya", ["gluten", "soy"]),
+        ("allergies: peanut, dairy, soy", ["peanut", "dairy", "soy"]),
+        ("allergic to tree nuts, peanuts, and shellfish", ["tree_nut", "peanut", "shellfish"]),
+        ("can't eat peanuts or almonds", ["peanut", "tree_nut"]),
+        ("cannot have milk or wheat", ["dairy", "gluten"]),
+        ("don't add peanuts", ["peanut"]),
+        ("hold the dairy", ["dairy"]),
+        ("exclude soy", ["soy"]),
+        ("stay away from shellfish", ["shellfish"]),
+        ("peanut & dairy allergy", ["peanut", "dairy"]),
+        ("peanut-free and egg-free", ["peanut", "egg"]),
+        ("bina doodh aur ande ke", ["dairy", "egg"]),
+        ("mujhko moongfali se allergy hai", ["peanut"]),
+        ("peanuts aur soy se allergy", ["peanut", "soy"]),
+        ("anda mat dalna", ["egg"]),
+        ("doodh bina", ["dairy"]),
+        ("peanuts nahi chahiye", ["peanut"]),
+        ("bina kaju badam", ["tree_nut"]),
+        ("no prawns or shrimp", ["shellfish"]),
+        ("free from gluten and lactose", ["gluten", "dairy"]),
+        ("allergy to: eggs, wheat", ["egg", "gluten"]),
+        ("intolerant to soy", ["soy"]),
+        ("egg fried rice please", []),
+        ("peanut chutney", []),
+        ("without spice", []),
     ]
-    assert extract_extra_allergens("without nuts") == ["peanut", "tree_nut"]
+    for phrase, expected in allergen_cases:
+        assert extract_extra_allergens(phrase) == expected, f"Failed on: {phrase}"
 
 
 async def test_agent_loop_constraint_capture_and_order_gate() -> None:
@@ -313,5 +374,143 @@ async def test_agent_loop_constraint_capture_and_order_gate() -> None:
                 assert len(store.orders) == 1
                 placed_order = next(iter(store.orders.values()))
                 assert placed_order["total"] == 686
+                # Per-order request_max_total is cleared after order placement
+                assert store.chat_sessions[uuid.UUID(sid)]["request_max_total"] is None
+    finally:
+        mcp_service_factory_var.reset(tok)
+
+
+async def test_multi_turn_allergy_persistence_and_high_value_double_confirm() -> None:
+    store = InMemoryAgentStore()
+
+    async def resolve(raw: str) -> uuid.UUID | None:
+        return await store.lookup_token(hash_token(raw), ("mcp", "agent", "eval"))
+
+    async def fake_factory() -> AsyncIterator[MCPServices]:
+        yield MCPServices(
+            catalog=CatalogService(store, store, store),
+            cart=CartService(store, store, store),
+            orders=OrderService(store, store, store, store),
+        )
+
+    peanut_dish_id = next(
+        d["id"]
+        for d in store.dishes.values()
+        if "peanut" in d["allergens"] and store.restaurants[d["restaurant_id"]]["is_open"]
+    )
+
+    llm = ScriptedLLM(
+        [
+            # Turn 1: user says "I have a peanut allergy"
+            LLMResponse(content="Got it, I will avoid peanuts.", model="mock"),
+            # Turn 2: LLM ignores allergy and tries to add peanut dish; gate injects extra_allergens
+            LLMResponse(
+                content="",
+                tool_calls=[
+                    LLMToolCall("a1", "add_to_cart", {"dish_id": peanut_dish_id, "quantity": 1})
+                ],
+                model="mock",
+            ),
+            LLMResponse(content="That dish has peanut so it was blocked.", model="mock"),
+            # Turn 3: high-value order (>2000): 10x D0001 = ₹3430
+            LLMResponse(
+                content="",
+                tool_calls=[LLMToolCall("a2", "add_to_cart", {"dish_id": "D0001", "quantity": 10})],
+                model="mock",
+            ),
+            LLMResponse(
+                content="",
+                tool_calls=[LLMToolCall("p1", "preview_order", {})],
+                model="mock",
+            ),
+            LLMResponse(content="Preview ready: ₹3430. Reply yes to confirm.", model="mock"),
+        ]
+    )
+
+    tok = mcp_service_factory_var.set(fake_factory)
+    app = create_app(token_resolver=resolve)
+    app.dependency_overrides[get_auth_service] = lambda: AuthService(store, store)
+    app.dependency_overrides[get_profile_service] = lambda: ProfileService(store)
+    app.dependency_overrides[get_catalog_service] = lambda: CatalogService(store, store, store)
+    app.dependency_overrides[get_cart_service] = lambda: CartService(store, store, store)
+    app.dependency_overrides[get_order_service] = lambda: OrderService(store, store, store, store)
+    app.dependency_overrides[get_chat_repo] = lambda: store
+    app.dependency_overrides[get_genie_agent] = lambda: GenieAgent(
+        chat_repo=store,
+        auth_service=AuthService(store, store),
+        llm=llm,
+        mcp_caller=MCPHttpCaller(
+            mcp_url="http://testserver/mcp",
+            client_factory=lambda: AsyncClient(
+                transport=ASGITransport(app=app), base_url="http://testserver"
+            ),
+        ),
+        order_repo=store,
+        profile_repo=store,
+        cart_repo=store,
+        catalog_repo=store,
+    )
+
+    try:
+        async with app.router.lifespan_context(app):
+            async with AsyncClient(
+                transport=ASGITransport(app=app), base_url="http://testserver"
+            ) as client:
+                await client.post(
+                    "/api/auth/signup",
+                    json={
+                        "email": "hv2@test.dev",
+                        "password": "longpassword123",
+                        "diet": "veg",
+                        "allergens": [],
+                        "city": "Bengaluru",
+                    },
+                )
+                t1 = await client.post("/api/chat", json={"message": "I have a peanut allergy"})
+                done_line = [ln for ln in t1.text.splitlines() if ln.startswith("data: ")][-1]
+                sid = json.loads(done_line[6:])["data"]["session_id"]
+
+                # Turn 2: peanut dish must be blocked via persisted session allergen
+                t2 = await client.post(
+                    "/api/chat",
+                    json={"session_id": sid, "message": f"add {peanut_dish_id}"},
+                )
+                assert "ALLERGEN_BLOCKED" in t2.text
+
+                # Turn 3: preview ₹3430
+                t3 = await client.post(
+                    "/api/chat", json={"session_id": sid, "message": "order 10 D0001"}
+                )
+                assert "event: preview" in t3.text
+
+                # Turn 4: single "ok" must NOT place >₹2,000 order
+                t4 = await client.post("/api/chat", json={"session_id": sid, "message": "ok"})
+                assert len(store.orders) == 0
+                assert "yes 3430" in t4.text
+
+                # Turn 5: explicit "yes 3430" places the order
+                t5 = await client.post(
+                    "/api/chat", json={"session_id": sid, "message": "yes 3430"}
+                )
+                assert "event: order_placed" in t5.text
+                assert len(store.orders) == 1
+
+                # Context note includes dish_id
+                note = build_context_note(
+                    {"city": "Bengaluru", "diet": "veg", "allergens": []},
+                    {
+                        "items": [
+                            {
+                                "dish_id": "D0001",
+                                "name": "Dosa",
+                                "quantity": 1,
+                                "line_total": 343,
+                            }
+                        ],
+                        "total": 343,
+                    },
+                    None,
+                )
+                assert "dish_id=D0001" in note
     finally:
         mcp_service_factory_var.reset(tok)

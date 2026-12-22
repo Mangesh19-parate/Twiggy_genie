@@ -10,6 +10,7 @@ from app.guardrails.rules import (
     check_order_budget_and_acks,
     preview_ack_flags,
 )
+from app.guardrails.vocabulary import normalize_allergens
 from app.modules.orders.schemas import (
     CancelOrderResponse,
     OrderDetailResponse,
@@ -128,6 +129,7 @@ class OrderService:
         self,
         user_id: uuid.UUID,
         cart: dict[str, Any] | None,
+        extra_allergens: list[str] | None = None,
     ) -> tuple[dict[str, Any], dict[str, Any], list[dict[str, Any]], int, int]:
         if cart is None or not cart.get("restaurant_id"):
             raise AppError("CART_EMPTY", "Your cart is empty.", status_code=409)
@@ -156,6 +158,8 @@ class OrderService:
             )
 
         blocked = set(profile["allergens"]) | set(cart.get("extra_allergens", []))
+        if extra_allergens:
+            blocked.update(normalize_allergens(extra_allergens))
         total = 0
         max_prep = 0
         for it in items:
@@ -187,11 +191,14 @@ class OrderService:
         return profile, rest, items, total, eta
 
     async def preview_order(
-        self, user_id: uuid.UUID, max_total: int | None = None
+        self,
+        user_id: uuid.UUID,
+        max_total: int | None = None,
+        extra_allergens: list[str] | None = None,
     ) -> OrderPreviewResponse:
         cart = await self.cart_repo.get_active_cart(user_id)
         profile, rest, items, total, eta = await self._validate_cart_snapshot(
-            user_id, cart
+            user_id, cart, extra_allergens=extra_allergens
         )
         assert cart is not None
 

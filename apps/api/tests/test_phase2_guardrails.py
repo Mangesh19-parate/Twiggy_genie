@@ -1,3 +1,4 @@
+import asyncio
 import json
 import uuid
 from datetime import datetime
@@ -44,6 +45,19 @@ class InMemoryCatalogCartStore(InMemoryStore):
         self.dishes = {d["id"]: dict(d) for d in DISHES}
         self.carts: dict[uuid.UUID, dict[str, Any]] = {}
         self.cart_items: dict[uuid.UUID, dict[str, int]] = {}
+        self._lock = asyncio.Lock()
+
+    async def lock_active_cart(self, user_id: uuid.UUID) -> dict[str, Any] | None:
+        await self._lock.acquire()
+        return await self.get_active_cart(user_id)
+
+    async def commit(self) -> None:
+        if self._lock.locked():
+            self._lock.release()
+
+    async def rollback(self) -> None:
+        if self._lock.locked():
+            self._lock.release()
 
     async def list_restaurants_in_city(self, city: str) -> list[dict[str, Any]]:
         return [
@@ -328,3 +342,23 @@ async def test_catalog_no_description_leak_and_cart_flows() -> None:
             assert cleared.status_code == 200
             assert cleared.json()["items"] == []
             assert cleared.json()["total"] == 0
+
+            # 5 parallel add_to_cart calls sum to quantity 5
+            await client.put("/api/profile", json={"diet": "veg"})
+            par_res = await asyncio.gather(
+                *[
+                    client.post("/api/cart/items", json={"dish_id": "D0001", "quantity": 1})
+                    for _ in range(5)
+                ]
+            )
+            assert all(r.status_code == 200 for r in par_res)
+            final_cart = (await client.get("/api/cart")).json()
+            assert final_cart["items"][0]["quantity"] == 5
+
+
+def test_city_aliases() -> None:
+    from app.guardrails.vocabulary import resolve_city
+
+    assert resolve_city("Bangalore")[0] == "Bengaluru"
+    assert resolve_city("Bombay")[0] == "Mumbai"
+    assert resolve_city("New Delhi")[0] == "Delhi"

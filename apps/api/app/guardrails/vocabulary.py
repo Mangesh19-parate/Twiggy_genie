@@ -16,13 +16,47 @@ ALLOWED_ALLERGENS = frozenset(
 
 ALLERGEN_ALIASES: dict[str, list[str]] = {
     "nuts": ["peanut", "tree_nut"],
+    "nut": ["peanut", "tree_nut"],
     "peanuts": ["peanut"],
+    "groundnut": ["peanut"],
+    "groundnuts": ["peanut"],
+    "moongfali": ["peanut"],
+    "mungfali": ["peanut"],
+    "singdana": ["peanut"],
     "tree_nuts": ["tree_nut"],
+    "almond": ["tree_nut"],
+    "almonds": ["tree_nut"],
+    "cashew": ["tree_nut"],
+    "cashews": ["tree_nut"],
+    "kaju": ["tree_nut"],
+    "badam": ["tree_nut"],
+    "walnut": ["tree_nut"],
+    "walnuts": ["tree_nut"],
+    "pistachio": ["tree_nut"],
+    "pistachios": ["tree_nut"],
+    "pista": ["tree_nut"],
     "milk": ["dairy"],
     "lactose": ["dairy"],
+    "doodh": ["dairy"],
+    "dudh": ["dairy"],
+    "dairy_products": ["dairy"],
     "soya": ["soy"],
+    "soybean": ["soy"],
+    "soybeans": ["soy"],
+    "tofu": ["soy"],
     "wheat": ["gluten"],
+    "maida": ["gluten"],
+    "gehu": ["gluten"],
     "eggs": ["egg"],
+    "anda": ["egg"],
+    "ande": ["egg"],
+    "prawn": ["shellfish"],
+    "prawns": ["shellfish"],
+    "shrimp": ["shellfish"],
+    "shrimps": ["shellfish"],
+    "crab": ["shellfish"],
+    "lobster": ["shellfish"],
+    "jhinga": ["shellfish"],
 }
 
 CITY_CENTROIDS: dict[str, tuple[float, float]] = {
@@ -32,6 +66,18 @@ CITY_CENTROIDS: dict[str, tuple[float, float]] = {
     "Hyderabad": (17.3850, 78.4867),
     "Chennai": (13.0827, 80.2707),
     "Pune": (18.5204, 73.8567),
+}
+
+CITY_ALIASES: dict[str, str] = {
+    "bangalore": "Bengaluru",
+    "blr": "Bengaluru",
+    "bombay": "Mumbai",
+    "bom": "Mumbai",
+    "new delhi": "Delhi",
+    "ncr": "Delhi",
+    "hyd": "Hyderabad",
+    "madras": "Chennai",
+    "poona": "Pune",
 }
 
 
@@ -66,8 +112,10 @@ def normalize_allergens(allergens: list[str]) -> list[str]:
 
 
 def resolve_city(city: str) -> tuple[str, float, float]:
+    key = city.strip().lower()
+    target = CITY_ALIASES.get(key, key).lower()
     for canonical, coords in CITY_CENTROIDS.items():
-        if canonical.lower() == city.strip().lower():
+        if canonical.lower() == target:
             return canonical, coords[0], coords[1]
     raise AppError(
         "VALIDATION_ERROR",

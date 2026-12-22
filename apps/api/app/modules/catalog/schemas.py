@@ -31,6 +31,7 @@ class RestaurantOut(BaseModel):
 
 class SearchRestaurantsResponse(BaseModel):
     restaurants: list[RestaurantOut]
+    hint: str | None = None
 
 
 class MenuResponse(BaseModel):

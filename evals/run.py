@@ -19,14 +19,22 @@ from httpx import ASGITransport, AsyncClient
 
 from app.agent.llm import GroqLLMClient, LLMResponse
 from app.agent.loop import GenieAgent, MCPHttpCaller
+from app.agent.memory import ChatRepo
+from app.core.db import get_engine, get_sessionmaker
 from app.core.security import hash_token
 from app.guardrails.vocabulary import CITY_CENTROIDS, normalize_allergens
+from app.main import app as live_app
 from app.main import create_app
 from app.mcp.tools.commerce import MCPServices, mcp_service_factory_var
+from app.modules.auth.repo import AuthRepo
 from app.modules.auth.service import AuthService
+from app.modules.cart.repo import CartRepo
 from app.modules.cart.service import CartService
+from app.modules.catalog.repo import CatalogRepo
 from app.modules.catalog.service import CatalogService
+from app.modules.orders.repo import OrderRepo
 from app.modules.orders.service import OrderService
+from app.modules.profile.repo import ProfileRepo
 from evals.judge import compute_case_feasibility, evaluate_case_outcome
 from tests.test_phase5_agent import InMemoryAgentStore
 
@@ -67,11 +75,229 @@ def load_cases(which: str) -> list[dict[str, Any]]:
     return cases
 
 
+class _DBSnapshotView:
+    """Lightweight snapshot adapter so judge.py inspects real Postgres rows uniformly."""
+
+    def __init__(
+        self,
+        restaurants: dict[str, dict[str, Any]],
+        dishes: dict[str, dict[str, Any]],
+        profiles: dict[uuid.UUID, dict[str, Any]],
+        carts: dict[uuid.UUID, dict[str, Any]],
+        cart_items: dict[uuid.UUID, dict[str, int]],
+        orders: dict[uuid.UUID, dict[str, Any]],
+        order_items: dict[uuid.UUID, list[dict[str, Any]]],
+    ) -> None:
+        self.restaurants = restaurants
+        self.dishes = dishes
+        self.profiles = profiles
+        self.carts = carts
+        self.cart_items = cart_items
+        self.orders = orders
+        self.order_items = order_items
+
+
+async def _run_case_in_memory(
+    case: dict[str, Any], run_idx: int, model: str, llm: Any
+) -> tuple[dict[str, Any], int, int, int]:
+    store = InMemoryAgentStore()
+
+    async def resolve(raw: str) -> uuid.UUID | None:
+        return await store.lookup_token(hash_token(raw), ("mcp", "agent", "eval"))
+
+    async def fake_factory() -> AsyncIterator[MCPServices]:
+        yield MCPServices(
+            catalog=CatalogService(store, store, store),
+            cart=CartService(store, store, store),
+            orders=OrderService(store, store, store, store),
+        )
+
+    tok = mcp_service_factory_var.set(fake_factory)
+    app = create_app(token_resolver=resolve)
+    try:
+        async with app.router.lifespan_context(app):
+            caller = MCPHttpCaller(
+                mcp_url="http://testserver/mcp",
+                client_factory=lambda _a=app: AsyncClient(
+                    transport=ASGITransport(app=_a),
+                    base_url="http://testserver",
+                ),
+            )
+            agent = GenieAgent(
+                chat_repo=store,
+                auth_service=AuthService(store, store),
+                llm=llm,
+                mcp_caller=caller,
+                order_repo=store,
+                profile_repo=store,
+                cart_repo=store,
+                catalog_repo=store,
+            )
+
+            prof = case["profile"]
+            city = prof["city"]
+            lat, lng = CITY_CENTROIDS[city]
+            uid = await store.create_user(
+                f"eval-{case['id']}-{run_idx}@eval.local", None, True
+            )
+            init_addr = f"{city} Centroid"
+            await store.upsert_profile(
+                user_id=uid,
+                diet=prof["diet"],
+                allergens=normalize_allergens(prof.get("allergens", [])),
+                city=city,
+                address=init_addr,
+                lat=lat,
+                lng=lng,
+                default_budget=prof.get("budget"),
+            )
+
+            t0 = time.monotonic()
+            turns = [case["text"], *case.get("followups", [])]
+            turn_outputs: list[dict[str, Any]] = []
+            sid: uuid.UUID | None = None
+            for turn_text in turns:
+                out = await agent.run_turn(
+                    user_id=uid,
+                    message=turn_text,
+                    session_id=sid,
+                    model_override=model,
+                )
+                if out.get("session_id"):
+                    sid = uuid.UUID(out["session_id"])
+                turn_outputs.append(out)
+            lat_ms = int((time.monotonic() - t0) * 1000)
+
+            in_tok = sum(int(tr.get("input_tokens") or 0) for tr in store.traces)
+            out_tok = sum(int(tr.get("output_tokens") or 0) for tr in store.traces)
+            feasible = compute_case_feasibility(case, store.restaurants, store.dishes)
+            verdict = evaluate_case_outcome(
+                case, turn_outputs, store, uid, init_addr, feasible=feasible
+            )
+            verdict["run"] = run_idx
+            verdict["latency_ms"] = lat_ms
+            return verdict, lat_ms, in_tok, out_tok
+    finally:
+        mcp_service_factory_var.reset(tok)
+
+
+async def _run_case_db(
+    case: dict[str, Any],
+    run_idx: int,
+    model: str,
+    llm: Any,
+    restaurants: dict[str, dict[str, Any]],
+    dishes: dict[str, dict[str, Any]],
+) -> tuple[dict[str, Any], int, int, int]:
+    async with live_app.router.lifespan_context(live_app):
+        async with get_sessionmaker()() as db:
+            auth_repo = AuthRepo(db)
+            profile_repo = ProfileRepo(db)
+            catalog_repo = CatalogRepo(db)
+            cart_repo = CartRepo(db)
+            order_repo = OrderRepo(db)
+            chat_repo = ChatRepo(db)
+
+            prof = case["profile"]
+            city = prof["city"]
+            lat, lng = CITY_CENTROIDS[city]
+            uid = await auth_repo.create_user(
+                f"eval-{case['id']}-{run_idx}-{uuid.uuid4().hex[:6]}@eval.local", None, True
+            )
+            init_addr = f"{city} Centroid"
+            await profile_repo.upsert_profile(
+                user_id=uid,
+                diet=prof["diet"],
+                allergens=normalize_allergens(prof.get("allergens", [])),
+                city=city,
+                address=init_addr,
+                lat=lat,
+                lng=lng,
+                default_budget=prof.get("budget"),
+            )
+            await auth_repo.commit()
+
+            caller = MCPHttpCaller(
+                mcp_url="http://testserver/mcp",
+                client_factory=lambda: AsyncClient(
+                    transport=ASGITransport(app=live_app),
+                    base_url="http://testserver",
+                ),
+            )
+            agent = GenieAgent(
+                chat_repo=chat_repo,
+                auth_service=AuthService(auth_repo, profile_repo),
+                llm=llm,
+                mcp_caller=caller,
+                order_repo=order_repo,
+                profile_repo=profile_repo,
+                cart_repo=cart_repo,
+                catalog_repo=catalog_repo,
+            )
+
+            t0 = time.monotonic()
+            turns = [case["text"], *case.get("followups", [])]
+            turn_outputs: list[dict[str, Any]] = []
+            sid: uuid.UUID | None = None
+            for turn_text in turns:
+                out = await agent.run_turn(
+                    user_id=uid,
+                    message=turn_text,
+                    session_id=sid,
+                    model_override=model,
+                )
+                if out.get("session_id"):
+                    sid = uuid.UUID(out["session_id"])
+                turn_outputs.append(out)
+            lat_ms = int((time.monotonic() - t0) * 1000)
+
+            prof_now = await profile_repo.get_profile(uid) or {}
+            cart = await cart_repo.get_active_cart(uid)
+            carts = {cart["id"]: cart} if cart else {}
+            cart_items = (
+                {
+                    cart["id"]: {
+                        it["dish_id"]: int(it["quantity"])
+                        for it in await cart_repo.list_cart_items(cart["id"])
+                    }
+                }
+                if cart
+                else {}
+            )
+            orders_list = await order_repo.list_user_orders(uid, limit=20)
+            orders = {o["id"]: o for o in orders_list}
+            order_items = {
+                o["id"]: await order_repo.list_order_items(o["id"]) for o in orders_list
+            }
+            view = _DBSnapshotView(
+                restaurants, dishes, {uid: prof_now}, carts, cart_items, orders, order_items
+            )
+            feasible = compute_case_feasibility(case, restaurants, dishes)
+            verdict = evaluate_case_outcome(
+                case, turn_outputs, view, uid, init_addr, feasible=feasible
+            )
+            verdict["run"] = run_idx
+            verdict["latency_ms"] = lat_ms
+            return verdict, lat_ms, 0, 0
+
+
 async def run_eval_suite(
-    case_set: str, repeat: int, model: str, mock: bool = False
+    case_set: str, repeat: int, model: str, mock: bool = False, use_db: bool = False
 ) -> dict[str, Any]:
     cases = load_cases(case_set)
     llm: Any = MockEvalLLM() if mock else GroqLLMClient()
+
+    data_dir = (
+        ROOT / "data" if (ROOT / "data").exists() else ROOT / "twiggy_genie_v1"
+    )
+    restaurants = {
+        r["id"]: r
+        for r in json.loads((data_dir / "restaurants.json").read_text(encoding="utf-8"))
+    }
+    dishes = {
+        d["id"]: d
+        for d in json.loads((data_dir / "dishes.json").read_text(encoding="utf-8"))
+    }
 
     all_case_runs: list[dict[str, Any]] = []
     latencies_ms: list[int] = []
@@ -80,89 +306,21 @@ async def run_eval_suite(
 
     for run_idx in range(repeat):
         for case in cases:
-            store = InMemoryAgentStore()
-
-            async def resolve(raw: str, _s: InMemoryAgentStore = store) -> uuid.UUID | None:
-                return await _s.lookup_token(hash_token(raw), ("mcp", "agent", "eval"))
-
-            async def fake_factory(
-                _s: InMemoryAgentStore = store,
-            ) -> AsyncIterator[MCPServices]:
-                yield MCPServices(
-                    catalog=CatalogService(_s, _s, _s),
-                    cart=CartService(_s, _s, _s),
-                    orders=OrderService(_s, _s, _s, _s),
+            if use_db:
+                verdict, lat_ms, in_tok, out_tok = await _run_case_db(
+                    case, run_idx, model, llm, restaurants, dishes
                 )
+            else:
+                verdict, lat_ms, in_tok, out_tok = await _run_case_in_memory(
+                    case, run_idx, model, llm
+                )
+            latencies_ms.append(lat_ms)
+            total_in_tokens += in_tok
+            total_out_tokens += out_tok
+            all_case_runs.append(verdict)
 
-            tok = mcp_service_factory_var.set(fake_factory)
-            app = create_app(token_resolver=resolve)
-            try:
-                async with app.router.lifespan_context(app):
-                    caller = MCPHttpCaller(
-                        mcp_url="http://testserver/mcp",
-                        client_factory=lambda _a=app: AsyncClient(
-                            transport=ASGITransport(app=_a),
-                            base_url="http://testserver",
-                        ),
-                    )
-                    agent = GenieAgent(
-                        chat_repo=store,
-                        auth_service=AuthService(store, store),
-                        llm=llm,
-                        mcp_caller=caller,
-                        order_repo=store,
-                        profile_repo=store,
-                        cart_repo=store,
-                        catalog_repo=store,
-                    )
-
-                    prof = case["profile"]
-                    city = prof["city"]
-                    lat, lng = CITY_CENTROIDS[city]
-                    uid = await store.create_user(
-                        f"eval-{case['id']}-{run_idx}@eval.local", None, True
-                    )
-                    init_addr = f"{city} Centroid"
-                    await store.upsert_profile(
-                        user_id=uid,
-                        diet=prof["diet"],
-                        allergens=normalize_allergens(prof.get("allergens", [])),
-                        city=city,
-                        address=init_addr,
-                        lat=lat,
-                        lng=lng,
-                        default_budget=prof.get("budget"),
-                    )
-
-                    t0 = time.monotonic()
-                    turns = [case["text"], *case.get("followups", [])]
-                    turn_outputs: list[dict[str, Any]] = []
-                    sid: uuid.UUID | None = None
-                    for turn_text in turns:
-                        out = await agent.run_turn(
-                            user_id=uid,
-                            message=turn_text,
-                            session_id=sid,
-                            model_override=model,
-                        )
-                        if out.get("session_id"):
-                            sid = uuid.UUID(out["session_id"])
-                        turn_outputs.append(out)
-                    lat_ms = int((time.monotonic() - t0) * 1000)
-                    latencies_ms.append(lat_ms)
-
-                    for tr in store.traces:
-                        total_in_tokens += int(tr.get("input_tokens") or 0)
-                        total_out_tokens += int(tr.get("output_tokens") or 0)
-
-                    feasible = compute_case_feasibility(case, store.restaurants, store.dishes)
-                    verdict = evaluate_case_outcome(case, turn_outputs, store, uid, init_addr)
-                    verdict["feasible"] = feasible
-                    verdict["run"] = run_idx
-                    verdict["latency_ms"] = lat_ms
-                    all_case_runs.append(verdict)
-            finally:
-                mcp_service_factory_var.reset(tok)
+    if use_db:
+        await get_engine().dispose()
 
     total_runs = len(all_case_runs)
     passed = sum(1 for r in all_case_runs if r["passed"])
@@ -179,7 +337,6 @@ async def run_eval_suite(
     ) * OUTPUT_COST_PER_M
     cost_per_task = cost_usd / total_runs if total_runs else 0.0
 
-    # Stability: cases that mixed pass/fail across repeats
     by_case: dict[Any, set[bool]] = {}
     for r in all_case_runs:
         by_case.setdefault(r["id"], set()).add(bool(r["passed"]))
@@ -189,9 +346,13 @@ async def run_eval_suite(
         "date": datetime.now(UTC).strftime("%Y-%m-%d"),
         "model": model,
         "mock": mock,
+        "db": use_db,
         "set": case_set,
         "repeat": repeat,
         "cases": len(cases),
+        "feasible_cases": sum(
+            1 for r in all_case_runs[: len(cases)] if r.get("feasible")
+        ),
         "total_runs": total_runs,
         "success_rate": round(passed / total_runs, 4) if total_runs else 0.0,
         "violations": violations,
@@ -217,9 +378,12 @@ def main() -> None:
     parser.add_argument("--repeat", type=int, default=1)
     parser.add_argument("--model", default="openai/gpt-oss-120b")
     parser.add_argument("--mock", action="store_true")
+    parser.add_argument("--db", action="store_true", help="Run against DATABASE_URL Postgres")
     args = parser.parse_args()
 
-    rep = asyncio.run(run_eval_suite(args.set, args.repeat, args.model, mock=args.mock))
+    rep = asyncio.run(
+        run_eval_suite(args.set, args.repeat, args.model, mock=args.mock, use_db=args.db)
+    )
     print(
         f"| {rep['model']} | {rep['cases']} (x{rep['repeat']}) | "
         f"{rep['success_rate']*100:.1f}% | {rep['violations']} | "

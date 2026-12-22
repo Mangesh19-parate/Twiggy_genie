@@ -21,6 +21,19 @@ class CartRepo:
         ).mappings().first()
         return dict(row) if row else None
 
+    async def lock_active_cart(self, user_id: uuid.UUID) -> dict[str, Any] | None:
+        row = (
+            await self.session.execute(
+                text(
+                    "select id, user_id, restaurant_id, extra_allergens, version, status "
+                    "from app.carts where user_id = :user_id and status = 'active' "
+                    "for update"
+                ),
+                {"user_id": user_id},
+            )
+        ).mappings().first()
+        return dict(row) if row else None
+
     async def create_active_cart(
         self,
         user_id: uuid.UUID,
@@ -32,6 +45,7 @@ class CartRepo:
                 text(
                     "insert into app.carts (user_id, restaurant_id, extra_allergens) "
                     "values (:user_id, :restaurant_id, :extra_allergens) "
+                    "on conflict (user_id) where status = 'active' do nothing "
                     "returning id, user_id, restaurant_id, extra_allergens, version, status"
                 ),
                 {
@@ -40,8 +54,12 @@ class CartRepo:
                     "extra_allergens": extra_allergens,
                 },
             )
-        ).mappings().one()
-        return dict(row)
+        ).mappings().first()
+        if row is not None:
+            return dict(row)
+        existing = await self.lock_active_cart(user_id)
+        assert existing is not None
+        return existing
 
     async def update_cart_meta(
         self,
@@ -113,3 +131,6 @@ class CartRepo:
 
     async def commit(self) -> None:
         await self.session.commit()
+
+    async def rollback(self) -> None:
+        await self.session.rollback()

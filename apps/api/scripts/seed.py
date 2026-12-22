@@ -8,10 +8,14 @@ import json
 import sys
 from pathlib import Path
 
-from sqlalchemy import text
+API_ROOT = Path(__file__).resolve().parents[1]
+if str(API_ROOT) not in sys.path:
+    sys.path.insert(0, str(API_ROOT))
 
-from app.core.db import get_engine
-from app.guardrails.vocabulary import ALLOWED_ALLERGENS
+from sqlalchemy import text  # noqa: E402
+
+from app.core.db import get_engine  # noqa: E402
+from app.guardrails.vocabulary import ALLOWED_ALLERGENS  # noqa: E402
 
 ALLOWED_VEG_TYPES = {"veg", "egg", "nonveg"}
 
@@ -109,8 +113,8 @@ async def seed(data_dir: Path) -> None:
 if __name__ == "__main__":
     if len(sys.argv) > 1:
         target = Path(sys.argv[1])
-    elif Path("../../data").exists():
-        target = Path("../../data")
+    elif (API_ROOT.parent.parent / "data").exists():
+        target = API_ROOT.parent.parent / "data"
     else:
-        target = Path("../../twiggy_genie_v1")
+        target = API_ROOT.parent.parent / "twiggy_genie_v1"
     asyncio.run(seed(target))
