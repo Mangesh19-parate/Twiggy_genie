@@ -11,9 +11,27 @@ __pycache__/
 .uv-cache/
 
 # Env
-.env
-.env.local
-.env.*.local
+**/.env
+**/.env.*
+!**/.env.example
+
+# Keys, local DBs, logs, eval temp outputs & release zips
+*.pem
+*.key
+*.sqlite*
+*.db
+*.log
+.hypothesis/
+evals/results/*-mock.json
+Twiggy-Genie-Submission.zip
+
+# Local audit reports (do not push)
+FINAL_TOURNAMENT_AUDIT.md
+LIVE_VERIFICATION_REPORT.md
+EVALUATION_RESULTS.md
+REMAINING_BLOCKERS.md
+SUBMISSION_CHECKLIST.md
+WALKTHROUGH_PREPARATION.md
 
 # Node / Next.js
 node_modules/
