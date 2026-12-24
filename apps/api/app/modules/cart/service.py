@@ -269,12 +269,18 @@ class CartService:
         return await self.get_cart(user_id)
 
     async def update_cart_item(
-        self, user_id: uuid.UUID, dish_id: str, quantity: int
+        self,
+        user_id: uuid.UUID,
+        dish_id: str,
+        quantity: int,
+        extra_allergens: list[str] | None = None,
     ) -> CartResponse:
         if quantity < 0 or quantity > 50:
             raise AppError(
                 "VALIDATION_ERROR", "Quantity must be between 0 and 50.", status_code=422
             )
+
+        req_extra = normalize_allergens(extra_allergens or [])
 
         try:
             cart = await self.cart_repo.lock_active_cart(user_id)
@@ -286,13 +292,13 @@ class CartService:
             if target is None:
                 raise AppError("NOT_FOUND", f"Dish {dish_id} is not in cart.", status_code=404)
 
+            new_extra = list(dict.fromkeys([*cart.get("extra_allergens", []), *req_extra]))
+
             if quantity == 0:
                 await self.cart_repo.set_cart_item(cart["id"], dish_id, 0)
                 remaining = [i for i in items if i["dish_id"] != dish_id]
                 new_rest_id = cart["restaurant_id"] if remaining else None
-                await self.cart_repo.update_cart_meta(
-                    cart["id"], new_rest_id, list(cart.get("extra_allergens", []))
-                )
+                await self.cart_repo.update_cart_meta(cart["id"], new_rest_id, new_extra)
                 await self.cart_repo.commit()
                 return await self.get_cart(user_id)
 
@@ -317,26 +323,25 @@ class CartService:
                     status_code=409,
                 )
 
-            blocked = set(profile["allergens"]) | set(cart.get("extra_allergens", []))
-            allowed, err_code, reason = check_dish_allowed(
-                profile["diet"],
-                blocked,
-                dish["veg_type"],
-                bool(dish["jain_friendly"]),
-                dish["allergens"],
-                dish_label=dish["id"],
-            )
-            if not allowed:
-                raise AppError(
-                    err_code or "ALLERGEN_BLOCKED",
-                    reason or "Dish not allowed.",
-                    status_code=409,
+            blocked = set(profile["allergens"]) | set(new_extra)
+            for item in items:
+                ok, err_code, reason = check_dish_allowed(
+                    profile["diet"],
+                    blocked,
+                    item["veg_type"],
+                    bool(item["jain_friendly"]),
+                    item["allergens"],
+                    dish_label=item["dish_id"],
                 )
+                if not ok:
+                    raise AppError(
+                        err_code or "ALLERGEN_BLOCKED",
+                        reason or "Dish not allowed.",
+                        status_code=409,
+                    )
 
             await self.cart_repo.set_cart_item(cart["id"], dish_id, quantity)
-            await self.cart_repo.update_cart_meta(
-                cart["id"], cart["restaurant_id"], list(cart.get("extra_allergens", []))
-            )
+            await self.cart_repo.update_cart_meta(cart["id"], cart["restaurant_id"], new_extra)
             await self.cart_repo.commit()
         except Exception:
             await self.cart_repo.rollback()

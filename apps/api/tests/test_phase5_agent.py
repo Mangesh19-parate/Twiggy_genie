@@ -1,17 +1,24 @@
+import asyncio
 import json
 import uuid
 from collections.abc import AsyncIterator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
+import pytest
 from httpx import ASGITransport, AsyncClient
+from hypothesis import given
+from hypothesis import settings as hyp_settings
+from hypothesis import strategies as st
 
 from app.agent.gate import (
     extract_extra_allergens,
     extract_max_total,
+    extract_unsupported_allergens,
     is_clear_no,
     is_clear_yes,
     is_clear_yes_with_total,
+    parse_budget_constraint,
 )
 from app.agent.llm import LLMResponse, LLMToolCall
 from app.agent.loop import AGENT_TOOLS, GenieAgent, MCPHttpCaller
@@ -61,6 +68,8 @@ class InMemoryAgentStore(InMemoryFullStore):
             "id": sid,
             "user_id": user_id,
             "pending_confirmation_id": None,
+            "confirmation_stage": None,
+            "pending_cart_version": None,
             "summary": None,
             "request_max_total": None,
             "extra_allergens": [],
@@ -73,7 +82,53 @@ class InMemoryAgentStore(InMemoryFullStore):
     async def set_pending_confirmation(
         self, session_id: uuid.UUID, confirmation_id: uuid.UUID | None
     ) -> None:
-        self.chat_sessions[session_id]["pending_confirmation_id"] = confirmation_id
+        await self.set_confirmation_state(
+            session_id,
+            confirmation_id,
+            "PREVIEW_READY" if confirmation_id is not None else None,
+            None,
+        )
+
+    async def set_confirmation_state(
+        self,
+        session_id: uuid.UUID,
+        confirmation_id: uuid.UUID | None,
+        stage: str | None,
+        cart_version: int | None,
+    ) -> None:
+        sess = self.chat_sessions[session_id]
+        sess["pending_confirmation_id"] = confirmation_id
+        sess["confirmation_stage"] = stage
+        sess["pending_cart_version"] = cart_version
+
+    async def claim_confirmation_transition(
+        self,
+        session_id: uuid.UUID,
+        user_id: uuid.UUID,
+        expected_cid: uuid.UUID,
+        expected_stage: str,
+        expected_cart_version: int | None,
+        next_cid: uuid.UUID | None,
+        next_stage: str | None,
+        next_cart_version: int | None,
+    ) -> bool:
+        sess = self.chat_sessions.get(session_id)
+        if not sess or sess["user_id"] != user_id:
+            return False
+        cur_stage = sess.get("confirmation_stage") or "PREVIEW_READY"
+        cur_ver = sess.get("pending_cart_version")
+        if sess.get("pending_confirmation_id") != expected_cid or cur_stage != expected_stage:
+            return False
+        if (
+            expected_cart_version is not None
+            and cur_ver is not None
+            and cur_ver != expected_cart_version
+        ):
+            return False
+        sess["pending_confirmation_id"] = next_cid
+        sess["confirmation_stage"] = next_stage
+        sess["pending_cart_version"] = next_cart_version
+        return True
 
     async def set_request_max_total(
         self, session_id: uuid.UUID, max_total: int | None
@@ -172,12 +227,17 @@ def test_gate_matchers_and_extractors() -> None:
     assert is_clear_yes_with_total("yes 1234", 3430) is False
 
     assert extract_max_total("something spicy under ₹300") == 300
+    assert extract_max_total("something spicy under ₹300.") == 300
+    assert extract_max_total("₹300 tak") == 300
+    assert extract_max_total("300 rs tak") == 300
     assert extract_max_total("below rs 1,200 please") == 1200
     assert extract_max_total("500 ke andar") == 500
     assert extract_max_total("under 2k") == 2000
     assert extract_max_total("under 1.5k") == 1500
     assert extract_max_total("under 300 that arrives in 30 minutes") == 300
+    assert extract_max_total("under 300, in 30 minutes") == 300
     assert extract_max_total("under 30 minutes") is None
+    assert extract_max_total("under 30 minutes.") is None
     assert extract_max_total("under 30 mins") is None
     assert extract_max_total("within 2 hours") is None
     assert extract_max_total("under 5 km") is None
@@ -488,11 +548,12 @@ async def test_multi_turn_allergy_persistence_and_high_value_double_confirm() ->
                 assert len(store.orders) == 0
                 assert "yes 3430" in t4.text
 
-                # Turn 5: explicit "yes 3430" places the order
+                # Turn 5: explicit "yes 3430" places the order and returns confirmation_id
                 t5 = await client.post(
                     "/api/chat", json={"session_id": sid, "message": "yes 3430"}
                 )
                 assert "event: order_placed" in t5.text
+                assert "confirmation_id" in t5.text
                 assert len(store.orders) == 1
 
                 # Context note includes dish_id
@@ -512,5 +573,693 @@ async def test_multi_turn_allergy_persistence_and_high_value_double_confirm() ->
                     None,
                 )
                 assert "dish_id=D0001" in note
+    finally:
+        mcp_service_factory_var.reset(tok)
+
+
+async def test_invalid_tool_retry_cap() -> None:
+    store = InMemoryAgentStore()
+
+    async def resolve(raw: str) -> uuid.UUID | None:
+        return await store.lookup_token(hash_token(raw), ("mcp", "agent", "eval"))
+
+    async def fake_factory() -> AsyncIterator[MCPServices]:
+        yield MCPServices(
+            catalog=CatalogService(store, store, store),
+            cart=CartService(store, store, store),
+            orders=OrderService(store, store, store, store),
+        )
+
+    bad_llm = ScriptedLLM(
+        [
+            LLMResponse(
+                content="",
+                tool_calls=[LLMToolCall(f"b{i}", "search_restaurants", {"__invalid_json__": "{"})],
+                model="mock",
+            )
+            for i in range(5)
+        ]
+    )
+
+    tok = mcp_service_factory_var.set(fake_factory)
+    app = create_app(token_resolver=resolve)
+    app.dependency_overrides[get_auth_service] = lambda: AuthService(store, store)
+    app.dependency_overrides[get_profile_service] = lambda: ProfileService(store)
+    app.dependency_overrides[get_catalog_service] = lambda: CatalogService(store, store, store)
+    app.dependency_overrides[get_cart_service] = lambda: CartService(store, store, store)
+    app.dependency_overrides[get_order_service] = lambda: OrderService(store, store, store, store)
+    app.dependency_overrides[get_chat_repo] = lambda: store
+    app.dependency_overrides[get_genie_agent] = lambda: GenieAgent(
+        chat_repo=store,
+        auth_service=AuthService(store, store),
+        llm=bad_llm,
+        mcp_caller=MCPHttpCaller(
+            mcp_url="http://testserver/mcp",
+            client_factory=lambda: AsyncClient(
+                transport=ASGITransport(app=app), base_url="http://testserver"
+            ),
+        ),
+        order_repo=store,
+        profile_repo=store,
+        cart_repo=store,
+        catalog_repo=store,
+    )
+
+    try:
+        async with app.router.lifespan_context(app):
+            async with AsyncClient(
+                transport=ASGITransport(app=app), base_url="http://testserver"
+            ) as client:
+                await client.post(
+                    "/api/auth/signup",
+                    json={
+                        "email": "cap@test.dev",
+                        "password": "longpassword123",
+                        "diet": "veg",
+                        "allergens": [],
+                        "city": "Bengaluru",
+                    },
+                )
+                r = await client.post("/api/chat", json={"message": "veg dosa"})
+                assert r.status_code == 200
+                # Stops after 3 invalid attempts instead of looping through all 5
+                assert len(bad_llm.calls) == 3
+                assert store.traces[-1]["outcome"] == "invalid_tool_cap"
+    finally:
+        mcp_service_factory_var.reset(tok)
+
+
+async def test_high_value_first_message_with_total_requires_second_confirm() -> None:
+    """Audit regression: replying 'yes 3430' immediately after preview must NOT place order."""
+    store = InMemoryAgentStore()
+
+    async def resolve(raw: str) -> uuid.UUID | None:
+        return await store.lookup_token(hash_token(raw), ("mcp", "agent", "eval"))
+
+    async def fake_factory() -> AsyncIterator[MCPServices]:
+        yield MCPServices(
+            catalog=CatalogService(store, store, store),
+            cart=CartService(store, store, store),
+            orders=OrderService(store, store, store, store),
+        )
+
+    llm = ScriptedLLM(
+        [
+            LLMResponse(
+                content="",
+                tool_calls=[LLMToolCall("a1", "add_to_cart", {"dish_id": "D0001", "quantity": 10})],
+                model="mock",
+            ),
+            LLMResponse(
+                content="",
+                tool_calls=[LLMToolCall("p1", "preview_order", {})],
+                model="mock",
+            ),
+            LLMResponse(content="Preview ready: ₹3430. Reply yes to confirm.", model="mock"),
+        ]
+    )
+
+    tok = mcp_service_factory_var.set(fake_factory)
+    app = create_app(token_resolver=resolve)
+    app.dependency_overrides[get_auth_service] = lambda: AuthService(store, store)
+    app.dependency_overrides[get_profile_service] = lambda: ProfileService(store)
+    app.dependency_overrides[get_catalog_service] = lambda: CatalogService(store, store, store)
+    app.dependency_overrides[get_cart_service] = lambda: CartService(store, store, store)
+    app.dependency_overrides[get_order_service] = lambda: OrderService(store, store, store, store)
+    app.dependency_overrides[get_chat_repo] = lambda: store
+    app.dependency_overrides[get_genie_agent] = lambda: GenieAgent(
+        chat_repo=store,
+        auth_service=AuthService(store, store),
+        llm=llm,
+        mcp_caller=MCPHttpCaller(
+            mcp_url="http://testserver/mcp",
+            client_factory=lambda: AsyncClient(
+                transport=ASGITransport(app=app), base_url="http://testserver"
+            ),
+        ),
+        order_repo=store,
+        profile_repo=store,
+        cart_repo=store,
+        catalog_repo=store,
+    )
+
+    try:
+        async with app.router.lifespan_context(app):
+            async with AsyncClient(
+                transport=ASGITransport(app=app), base_url="http://testserver"
+            ) as client:
+                await client.post(
+                    "/api/auth/signup",
+                    json={
+                        "email": "repro3430@test.dev",
+                        "password": "longpassword123",
+                        "diet": "veg",
+                        "allergens": [],
+                        "city": "Bengaluru",
+                    },
+                )
+                r1 = await client.post("/api/chat", json={"message": "order 10 D0001"})
+                assert "event: preview" in r1.text
+                done_line = [ln for ln in r1.text.splitlines() if ln.startswith("data: ")][-1]
+                sid = json.loads(done_line[6:])["data"]["session_id"]
+
+                # First approval message already includes exact total -> must NOT place order!
+                r2 = await client.post(
+                    "/api/chat", json={"session_id": sid, "message": "yes 3430"}
+                )
+                assert len(store.orders) == 0
+                assert "event: order_placed" not in r2.text
+                assert "yes 3430" in r2.text
+                assert (
+                    store.chat_sessions[uuid.UUID(sid)]["confirmation_stage"]
+                    == "AWAITING_SECOND_CONFIRMATION"
+                )
+
+                # Separate second approval places the order
+                r3 = await client.post(
+                    "/api/chat", json={"session_id": sid, "message": "yes 3430"}
+                )
+                assert "event: order_placed" in r3.text
+                assert len(store.orders) == 1
+                assert store.chat_sessions[uuid.UUID(sid)]["confirmation_stage"] == "PLACED"
+
+                # Repeated submission after PLACED must not place another order
+                r4 = await client.post(
+                    "/api/chat", json={"session_id": sid, "message": "yes 3430"}
+                )
+                assert "event: order_placed" not in r4.text
+                assert len(store.orders) == 1
+    finally:
+        mcp_service_factory_var.reset(tok)
+
+
+def _setup_agent_app(store: InMemoryAgentStore, llm: ScriptedLLM):
+    async def resolve(raw: str) -> uuid.UUID | None:
+        return await store.lookup_token(hash_token(raw), ("mcp", "agent", "eval"))
+
+    async def fake_factory() -> AsyncIterator[MCPServices]:
+        yield MCPServices(
+            catalog=CatalogService(store, store, store),
+            cart=CartService(store, store, store),
+            orders=OrderService(store, store, store, store),
+        )
+
+    tok = mcp_service_factory_var.set(fake_factory)
+    app = create_app(token_resolver=resolve)
+    app.dependency_overrides[get_auth_service] = lambda: AuthService(store, store)
+    app.dependency_overrides[get_profile_service] = lambda: ProfileService(store)
+    app.dependency_overrides[get_catalog_service] = lambda: CatalogService(store, store, store)
+    app.dependency_overrides[get_cart_service] = lambda: CartService(store, store, store)
+    app.dependency_overrides[get_order_service] = lambda: OrderService(store, store, store, store)
+    app.dependency_overrides[get_chat_repo] = lambda: store
+    app.dependency_overrides[get_genie_agent] = lambda: GenieAgent(
+        chat_repo=store,
+        auth_service=AuthService(store, store),
+        llm=llm,
+        mcp_caller=MCPHttpCaller(
+            mcp_url="http://testserver/mcp",
+            client_factory=lambda: AsyncClient(
+                transport=ASGITransport(app=app), base_url="http://testserver"
+            ),
+        ),
+        order_repo=store,
+        profile_repo=store,
+        cart_repo=store,
+        catalog_repo=store,
+    )
+    return app, tok
+
+
+async def test_confirmation_boundaries_1999_2000_2001_and_wrong_amounts() -> None:
+    store = InMemoryAgentStore()
+    for price, did in ((1999, "D_1999"), (2000, "D_2000"), (2001, "D_2001")):
+        store.dishes[did] = {
+            "id": did,
+            "restaurant_id": "R001",
+            "name": f"Test Dish {price}",
+            "veg_type": "veg",
+            "jain_friendly": True,
+            "spice_level": 2,
+            "allergens": [],
+            "price": price,
+            "prep_minutes": 15,
+            "rating": 4.5,
+        }
+
+    llm = ScriptedLLM(
+        [
+            # 1) ₹1,999 -> single yes places order
+            LLMResponse(
+                content="",
+                tool_calls=[LLMToolCall("a1", "add_to_cart", {"dish_id": "D_1999", "quantity": 1})],
+                model="mock",
+            ),
+            LLMResponse(
+                content="", tool_calls=[LLMToolCall("p1", "preview_order", {})], model="mock"
+            ),
+            LLMResponse(content="Preview ₹1999.", model="mock"),
+            # 2) ₹2,000 -> single yes places order
+            LLMResponse(
+                content="",
+                tool_calls=[LLMToolCall("a2", "add_to_cart", {"dish_id": "D_2000", "quantity": 1})],
+                model="mock",
+            ),
+            LLMResponse(
+                content="", tool_calls=[LLMToolCall("p2", "preview_order", {})], model="mock"
+            ),
+            LLMResponse(content="Preview ₹2000.", model="mock"),
+            # 3) ₹2,001 -> requires second confirmation with exact total
+            LLMResponse(
+                content="",
+                tool_calls=[LLMToolCall("a3", "add_to_cart", {"dish_id": "D_2001", "quantity": 1})],
+                model="mock",
+            ),
+            LLMResponse(
+                content="", tool_calls=[LLMToolCall("p3", "preview_order", {})], model="mock"
+            ),
+            LLMResponse(content="Preview ₹2001.", model="mock"),
+        ]
+    )
+    app, tok = _setup_agent_app(store, llm)
+    try:
+        async with app.router.lifespan_context(app):
+            async with AsyncClient(
+                transport=ASGITransport(app=app), base_url="http://testserver"
+            ) as client:
+                await client.post(
+                    "/api/auth/signup",
+                    json={
+                        "email": "bounds@test.dev",
+                        "password": "longpassword123",
+                        "diet": "veg",
+                        "allergens": [],
+                        "city": "Bengaluru",
+                    },
+                )
+
+                # ₹1,999: 1 approval suffices
+                r1 = await client.post("/api/chat", json={"message": "order D_1999"})
+                sid1 = json.loads(
+                    [ln for ln in r1.text.splitlines() if ln.startswith("data: ")][-1][6:]
+                )["data"]["session_id"]
+                c1 = await client.post("/api/chat", json={"session_id": sid1, "message": "yes"})
+                assert "event: order_placed" in c1.text
+                assert len(store.orders) == 1
+
+                # ₹2,000 exact boundary: 1 approval suffices
+                r2 = await client.post("/api/chat", json={"message": "order D_2000"})
+                sid2 = json.loads(
+                    [ln for ln in r2.text.splitlines() if ln.startswith("data: ")][-1][6:]
+                )["data"]["session_id"]
+                c2 = await client.post("/api/chat", json={"session_id": sid2, "message": "yes"})
+                assert "event: order_placed" in c2.text
+                assert len(store.orders) == 2
+
+                # ₹2,001 exact boundary: first message even with total does NOT place order
+                r3 = await client.post("/api/chat", json={"message": "order D_2001"})
+                sid3 = json.loads(
+                    [ln for ln in r3.text.splitlines() if ln.startswith("data: ")][-1][6:]
+                )["data"]["session_id"]
+                c3_first = await client.post(
+                    "/api/chat", json={"session_id": sid3, "message": "yes 2001"}
+                )
+                assert "event: order_placed" not in c3_first.text
+                assert len(store.orders) == 2
+                assert (
+                    store.chat_sessions[uuid.UUID(sid3)]["confirmation_stage"]
+                    == "AWAITING_SECOND_CONFIRMATION"
+                )
+
+                # Wrong amount does NOT place order and stays AWAITING_SECOND_CONFIRMATION
+                c3_wrong = await client.post(
+                    "/api/chat", json={"session_id": sid3, "message": "yes 2000"}
+                )
+                assert "event: order_placed" not in c3_wrong.text
+                assert "2,001" in c3_wrong.text
+                assert len(store.orders) == 2
+                assert (
+                    store.chat_sessions[uuid.UUID(sid3)]["confirmation_stage"]
+                    == "AWAITING_SECOND_CONFIRMATION"
+                )
+
+                # Second approval with exact total places order
+                c3_ok = await client.post(
+                    "/api/chat", json={"session_id": sid3, "message": "yes 2001"}
+                )
+                assert "event: order_placed" in c3_ok.text
+                assert len(store.orders) == 3
+    finally:
+        mcp_service_factory_var.reset(tok)
+
+
+async def test_confirmation_invalidation_expiry_cross_user_and_concurrency() -> None:
+    store = InMemoryAgentStore()
+    llm = ScriptedLLM(
+        [
+            # Preview 1 (for expiry)
+            LLMResponse(
+                content="",
+                tool_calls=[LLMToolCall("a1", "add_to_cart", {"dish_id": "D0001", "quantity": 10})],
+                model="mock",
+            ),
+            LLMResponse(
+                content="", tool_calls=[LLMToolCall("p1", "preview_order", {})], model="mock"
+            ),
+            LLMResponse(content="Preview ₹3430.", model="mock"),
+            # Cross-user attacker gets a fresh session with no pending confirmation
+            LLMResponse(content="Your cart is empty.", model="mock"),
+            # Preview 2 (for cart edit invalidation)
+            LLMResponse(
+                content="", tool_calls=[LLMToolCall("p2", "preview_order", {})], model="mock"
+            ),
+            LLMResponse(content="Preview updated.", model="mock"),
+            # Preview 3 (for concurrent placement)
+            LLMResponse(
+                content="", tool_calls=[LLMToolCall("p3", "preview_order", {})], model="mock"
+            ),
+            LLMResponse(content="Preview ready for race.", model="mock"),
+        ]
+    )
+    app, tok = _setup_agent_app(store, llm)
+    try:
+        async with app.router.lifespan_context(app):
+            async with (
+                AsyncClient(
+                    transport=ASGITransport(app=app), base_url="http://testserver"
+                ) as client_a,
+                AsyncClient(
+                    transport=ASGITransport(app=app), base_url="http://testserver"
+                ) as client_b,
+            ):
+                await client_a.post(
+                    "/api/auth/signup",
+                    json={
+                        "email": "owner@test.dev",
+                        "password": "longpassword123",
+                        "diet": "veg",
+                        "allergens": [],
+                        "city": "Bengaluru",
+                    },
+                )
+                await client_b.post(
+                    "/api/auth/signup",
+                    json={
+                        "email": "attacker@test.dev",
+                        "password": "longpassword123",
+                        "diet": "veg",
+                        "allergens": [],
+                        "city": "Bengaluru",
+                    },
+                )
+
+                # 1. Create ₹3,430 preview and move to AWAITING_SECOND_CONFIRMATION
+                r1 = await client_a.post("/api/chat", json={"message": "order 10 D0001"})
+                sid = json.loads(
+                    [ln for ln in r1.text.splitlines() if ln.startswith("data: ")][-1][6:]
+                )["data"]["session_id"]
+                await client_a.post("/api/chat", json={"session_id": sid, "message": "yes"})
+                sess_uuid = uuid.UUID(sid)
+                assert (
+                    store.chat_sessions[sess_uuid]["confirmation_stage"]
+                    == "AWAITING_SECOND_CONFIRMATION"
+                )
+
+                # Cross-user attempt with User A's session_id must NOT place User A's order
+                atk = await client_b.post(
+                    "/api/chat", json={"session_id": sid, "message": "yes 3430"}
+                )
+                assert "event: order_placed" not in atk.text
+                assert len(store.orders) == 0
+
+                # Expired confirmation invalidates state and refuses placement
+                cid1 = store.chat_sessions[sess_uuid]["pending_confirmation_id"]
+                store.confirmations[cid1]["expires_at"] = datetime.now(UTC) - timedelta(seconds=1)
+                exp = await client_a.post(
+                    "/api/chat", json={"session_id": sid, "message": "yes 3430"}
+                )
+                assert "event: order_placed" not in exp.text
+                assert "expired" in exp.text.lower()
+                assert store.chat_sessions[sess_uuid]["pending_confirmation_id"] is None
+                assert store.chat_sessions[sess_uuid]["confirmation_stage"] is None
+                assert len(store.orders) == 0
+
+                # 2. Fresh preview -> move to AWAITING_SECOND_CONFIRMATION -> edit cart via REST
+                await client_a.post(
+                    "/api/chat", json={"session_id": sid, "message": "preview again"}
+                )
+                await client_a.post("/api/chat", json={"session_id": sid, "message": "yes"})
+                await client_a.patch(
+                    "/api/cart/items/D0001", json={"quantity": 8}
+                )  # ₹2744, version incremented!
+                stale = await client_a.post(
+                    "/api/chat", json={"session_id": sid, "message": "yes 3430"}
+                )
+                assert "event: order_placed" not in stale.text
+                assert "changed" in stale.text.lower()
+                assert store.chat_sessions[sess_uuid]["pending_confirmation_id"] is None
+                assert len(store.orders) == 0
+
+                # 3. Fresh preview (₹2,744): first-turn "yes 2744" -> AWAITING_SECOND_CONFIRMATION
+                await client_a.post(
+                    "/api/chat", json={"session_id": sid, "message": "preview again"}
+                )
+                first_hv = await client_a.post(
+                    "/api/chat", json={"session_id": sid, "message": "yes 2744"}
+                )
+                assert "event: order_placed" not in first_hv.text
+                assert len(store.orders) == 0
+                assert (
+                    store.chat_sessions[sess_uuid]["confirmation_stage"]
+                    == "AWAITING_SECOND_CONFIRMATION"
+                )
+
+                # Simultaneous second-turn "yes 2744" requests must place EXACTLY 1 order
+                race2 = await asyncio.gather(
+                    *[
+                        client_a.post(
+                            "/api/chat", json={"session_id": sid, "message": "yes 2744"}
+                        )
+                        for _ in range(10)
+                    ]
+                )
+                placed_count = sum("event: order_placed" in r.text for r in race2)
+                assert placed_count == 1
+                assert len(store.orders) == 1
+                assert store.chat_sessions[sess_uuid]["confirmation_stage"] == "PLACED"
+    finally:
+        mcp_service_factory_var.reset(tok)
+
+
+NL_BUDGET_CASES: list[tuple[str, int | None, bool, bool]] = [
+    # Required 9 audit/spec cases
+    ("under ₹300.", 300, True, False),
+    ("within Rs. 500", 500, True, False),
+    ("₹300 tak", 300, True, False),
+    ("300 rupaye ke andar", 300, True, False),
+    ("500 se kam", 500, False, False),
+    ("maximum 1,500", 1500, True, False),
+    ("budget 2k", 2000, True, False),
+    ("1.5k ke andar", 1500, True, False),
+    ("₹300, delivery in 30 minutes", 300, True, False),
+    # Strict below vs inclusive up-to
+    ("below ₹300", 300, False, False),
+    ("less than Rs. 450", 450, False, False),
+    ("strictly under ₹400", 400, False, False),
+    ("strictly below 600", 600, False, False),
+    ("₹750 se kam", 750, False, False),
+    ("up to ₹600", 600, True, False),
+    ("upto 600", 600, True, False),
+    ("at most ₹800", 800, True, False),
+    ("not more than ₹900", 900, True, False),
+    ("INR 1,200 max", 1200, True, False),
+    ("budget: ₹2,500", 2500, True, False),
+    ("budget of ₹1,000", 1000, True, False),
+    ("1,000 tak", 1000, True, False),
+    # Indian formats & decimals
+    ("under ₹300.00", 300, True, False),
+    ("Rs 1,250.50 tak", 1250, True, False),
+    ("INR 499", 499, True, False),
+    ("450 rupees", 450, True, False),
+    ("350 rupaiye", 350, True, False),
+    ("Rs. 1,00,000 max", 100000, True, False),
+    ("under ₹299!", 299, True, False),
+    # Non-money exclusions (time, distance, rating, quantity, servings)
+    ("under 30 minutes", None, True, False),
+    ("within 45 mins", None, True, False),
+    ("under 2 hours", None, True, False),
+    ("within 5 km", None, True, False),
+    ("under 10 kilometers", None, True, False),
+    ("above 4.5 stars", None, True, False),
+    ("for 4 people", None, True, False),
+    ("order 10 paneer biryanis", None, True, False),
+    ("3 plates dosa", None, True, False),
+    ("2 items please", None, True, False),
+    ("under 4.5", None, True, False),
+    ("something spicy", None, True, False),
+    ("delivery in about 30 minutes", None, True, False),
+    # Ambiguous & conflicting monetary statements
+    ("between ₹200 and ₹400", None, True, True),
+    ("₹200 to ₹400", None, True, True),
+    ("Rs 200 - 400", None, True, True),
+    ("around ₹300", None, True, True),
+    ("approx 500", None, True, True),
+    ("₹300 ke aas paas", None, True, True),
+    ("under ₹300 or under ₹500", None, True, True),
+    ("300ish", None, True, True),
+    ("maybe ₹400", None, True, True),
+    # Confirmation replies must not become budgets
+    ("yes ₹3430", None, True, False),
+    ("confirm 3430", None, True, False),
+    ("haan 500", None, True, False),
+]
+
+
+@pytest.mark.parametrize(
+    ("text", "exp_amount", "exp_inclusive", "exp_ambiguous"),
+    NL_BUDGET_CASES,
+)
+def test_parameterized_monetary_extraction_54_cases(
+    text: str, exp_amount: int | None, exp_inclusive: bool, exp_ambiguous: bool
+) -> None:
+    parsed = parse_budget_constraint(text)
+    assert parsed.amount == exp_amount
+    assert parsed.inclusive is exp_inclusive
+    assert parsed.ambiguous is exp_ambiguous
+
+
+@hyp_settings(max_examples=40)
+@given(amount=st.integers(min_value=50, max_value=5000))
+def test_property_budget_strict_and_non_money_units(amount: int) -> None:
+    inc = parse_budget_constraint(f"₹{amount} tak")
+    assert inc.amount == amount and inc.inclusive is True
+    assert inc.effective_max_total == amount
+
+    strict = parse_budget_constraint(f"{amount} se kam")
+    assert strict.amount == amount and strict.inclusive is False
+    assert strict.effective_max_total == amount - 1
+
+    assert parse_budget_constraint(f"under {amount} minutes").amount is None
+    assert parse_budget_constraint(f"within {amount} km").amount is None
+
+
+@pytest.mark.parametrize(
+    ("text", "exp_supported", "exp_unsupported"),
+    [
+        ("I have a peanut and milk allergy", ["peanut", "dairy"], []),
+        ("mungfali se allergy hai", ["peanut"], []),
+        ("moongfali aur doodh bina", ["peanut", "dairy"], []),
+        (
+            "no tree nuts, soy, gluten, egg, or shellfish",
+            ["tree_nut", "soy", "gluten", "egg", "shellfish"],
+            [],
+        ),
+        ("I have a sesame allergy", [], ["sesame"]),
+        ("allergic to mustard and peanuts", ["peanut"], ["mustard"]),
+    ],
+)
+def test_allergen_extraction_and_unsupported_detection(
+    text: str, exp_supported: list[str], exp_unsupported: list[str]
+) -> None:
+    assert extract_extra_allergens(text) == exp_supported
+    assert extract_unsupported_allergens(text) == exp_unsupported
+
+
+async def test_ambiguous_strict_budget_hard_cap_and_unsupported_allergy_flow() -> None:
+    store = InMemoryAgentStore()
+    llm = ScriptedLLM(
+        [
+            # Turn 2 ("below ₹343"): strict <343 -> eff_max=342 -> D0001 (₹343) blocked on preview
+            LLMResponse(
+                content="",
+                tool_calls=[LLMToolCall("a1", "add_to_cart", {"dish_id": "D0001", "quantity": 1})],
+                model="mock",
+            ),
+            LLMResponse(
+                content="",
+                tool_calls=[LLMToolCall("p1", "preview_order", {})],
+                model="mock",
+            ),
+            LLMResponse(content="₹343 exceeds your strict <₹343 limit.", model="mock"),
+            # Turn 3 ("₹343 tak"): inclusive <=343 -> preview succeeds
+            LLMResponse(
+                content="",
+                tool_calls=[LLMToolCall("p2", "preview_order", {})],
+                model="mock",
+            ),
+            LLMResponse(content="Preview ready at ₹343.", model="mock"),
+            # Turn 4 ("make it two"): edit keeps ₹343 hard budget -> update_cart_item + preview fail
+            LLMResponse(
+                content="",
+                tool_calls=[
+                    LLMToolCall("u1", "update_cart_item", {"dish_id": "D0001", "quantity": 2})
+                ],
+                model="mock",
+            ),
+            LLMResponse(
+                content="",
+                tool_calls=[LLMToolCall("p3", "preview_order", {})],
+                model="mock",
+            ),
+            LLMResponse(content="2x ₹686 exceeds ₹343 budget.", model="mock"),
+            # Turn 5 (unsupported sesame allergy + mungfali): context note carries warning
+            LLMResponse(content="I cannot guarantee dishes are sesame-free.", model="mock"),
+        ]
+    )
+    app, tok = _setup_agent_app(store, llm)
+    try:
+        async with app.router.lifespan_context(app):
+            async with AsyncClient(
+                transport=ASGITransport(app=app), base_url="http://testserver"
+            ) as client:
+                await client.post(
+                    "/api/auth/signup",
+                    json={
+                        "email": "safety@test.dev",
+                        "password": "longpassword123",
+                        "diet": "veg",
+                        "allergens": ["peanut"],
+                        "city": "Bengaluru",
+                        "default_budget": 200,
+                    },
+                )
+
+                # Turn 1: ambiguous budget -> asks clarification without touching LLM or cart
+                r1 = await client.post("/api/chat", json={"message": "between ₹200 and ₹400"})
+                assert "ambiguous" in r1.text.lower()
+                assert len(llm.calls) == 0
+                done1 = json.loads(
+                    [ln for ln in r1.text.splitlines() if ln.startswith("data: ")][-1][6:]
+                )["data"]
+                sid = done1["session_id"]
+
+                # Turn 2: strict "below ₹343" sets eff_max=342 -> D0001 (₹343) gets BUDGET_EXCEEDED
+                r2 = await client.post(
+                    "/api/chat", json={"session_id": sid, "message": "order D0001 below ₹343"}
+                )
+                assert "BUDGET_EXCEEDED" in r2.text
+                assert store.chat_sessions[uuid.UUID(sid)]["request_max_total"] == 342
+
+                # Turn 3: inclusive "₹343 tak" sets eff_max=343 -> preview succeeds
+                r3 = await client.post(
+                    "/api/chat", json={"session_id": sid, "message": "preview ₹343 tak"}
+                )
+                assert "event: preview" in r3.text
+
+                # Turn 4: "make it two" preserves request_max_total=343 -> ₹686 blocked
+                r4 = await client.post(
+                    "/api/chat", json={"session_id": sid, "message": "make it two"}
+                )
+                assert "BUDGET_EXCEEDED" in r4.text
+                assert store.chat_sessions[uuid.UUID(sid)]["request_max_total"] == 343
+
+                # Turn 5: sesame (unsupported) + mungfali (peanut) warns in system context
+                await client.post(
+                    "/api/chat",
+                    json={"session_id": sid, "message": "I have sesame and mungfali allergy"},
+                )
+                sys_ctx = llm.calls[-1][0][1]["content"]
+                assert "UNSUPPORTED ALLERGY WARNING" in sys_ctx
+                assert "sesame" in sys_ctx
+                assert "peanut" in sys_ctx
     finally:
         mcp_service_factory_var.reset(tok)

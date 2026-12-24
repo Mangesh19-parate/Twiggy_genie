@@ -2,6 +2,20 @@ from app.core.errors import AppError
 
 ALLOWED_DIETS = frozenset({"veg", "jain", "eggetarian", "nonveg"})
 
+DIET_ALIASES: dict[str, str] = {
+    "vegetarian": "veg",
+    "veggie": "veg",
+    "shakahari": "veg",
+    "non-veg": "nonveg",
+    "non_veg": "nonveg",
+    "non veg": "nonveg",
+    "non-vegetarian": "nonveg",
+    "non vegetarian": "nonveg",
+    "egg": "eggetarian",
+    "eggitarian": "eggetarian",
+    "ovo": "eggetarian",
+}
+
 ALLOWED_ALLERGENS = frozenset(
     {
         "peanut",
@@ -39,6 +53,8 @@ ALLERGEN_ALIASES: dict[str, list[str]] = {
     "lactose": ["dairy"],
     "doodh": ["dairy"],
     "dudh": ["dairy"],
+    "makhan": ["dairy"],
+    "ghee": ["dairy"],
     "dairy_products": ["dairy"],
     "soya": ["soy"],
     "soybean": ["soy"],
@@ -82,7 +98,8 @@ CITY_ALIASES: dict[str, str] = {
 
 
 def normalize_diet(diet: str) -> str:
-    val = diet.strip().lower()
+    raw = diet.strip().lower()
+    val = DIET_ALIASES.get(raw, raw)
     if val not in ALLOWED_DIETS:
         raise AppError(
             "VALIDATION_ERROR",
@@ -96,7 +113,7 @@ def normalize_allergens(allergens: list[str]) -> list[str]:
     result: list[str] = []
     seen: set[str] = set()
     for raw in allergens:
-        key = raw.strip().lower().replace(" ", "_")
+        key = raw.strip().lower().replace("-", "_").replace(" ", "_")
         mapped = ALLERGEN_ALIASES.get(key, [key])
         for item in mapped:
             if item not in ALLOWED_ALLERGENS:

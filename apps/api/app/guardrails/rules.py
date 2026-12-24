@@ -45,8 +45,11 @@ def check_order_budget_and_acks(
     request_max_total: int | None,
     confirm_high_value: bool,
     confirm_over_budget: bool,
+    budget_inclusive: bool = True,
 ) -> None:
-    if request_max_total is not None and total > request_max_total:
+    if request_max_total is not None and (
+        total > request_max_total if budget_inclusive else total >= request_max_total
+    ):
         raise AppError(
             "BUDGET_EXCEEDED",
             f"Order total ₹{total} exceeds limit ₹{request_max_total}.",

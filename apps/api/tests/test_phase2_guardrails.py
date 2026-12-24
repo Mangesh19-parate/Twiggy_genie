@@ -15,7 +15,13 @@ from app.core.errors import AppError
 from app.core.security import hash_token
 from app.guardrails.geo import IST, compute_eta_minutes, is_open_now
 from app.guardrails.rules import check_dish_allowed, check_order_budget_and_acks
-from app.guardrails.vocabulary import ALLOWED_ALLERGENS, ALLOWED_DIETS, CITY_CENTROIDS
+from app.guardrails.vocabulary import (
+    ALLOWED_ALLERGENS,
+    ALLOWED_DIETS,
+    CITY_CENTROIDS,
+    normalize_allergens,
+    normalize_diet,
+)
 from app.main import create_app
 from app.modules.auth.deps import (
     get_auth_service,
@@ -203,6 +209,50 @@ def test_eta_and_budget_boundaries() -> None:
     with pytest.raises(AppError) as exc_b:
         check_order_budget_and_acks(350, None, 300, False, False)
     assert exc_b.value.code == "BUDGET_EXCEEDED"
+
+    # Strict (< 300) rejects 300 even if confirm_over_budget=True
+    with pytest.raises(AppError) as exc_strict:
+        check_order_budget_and_acks(
+            300, 200, 300, True, True, budget_inclusive=False
+        )
+    assert exc_strict.value.code == "BUDGET_EXCEEDED"
+    check_order_budget_and_acks(299, 200, 300, True, True, budget_inclusive=False)
+
+
+@hyp_settings(max_examples=50)
+@given(
+    total=st.integers(min_value=1, max_value=5000),
+    limit=st.integers(min_value=1, max_value=5000),
+    inclusive=st.booleans(),
+)
+def test_property_budget_strict_vs_inclusive_and_hard_override(
+    total: int, limit: int, inclusive: bool
+) -> None:
+    violates = total > limit if inclusive else total >= limit
+    if violates:
+        with pytest.raises(AppError) as exc:
+            check_order_budget_and_acks(
+                total, 1, limit, True, True, budget_inclusive=inclusive
+            )
+        assert exc.value.code == "BUDGET_EXCEEDED"
+    else:
+        check_order_budget_and_acks(
+            total, 1, limit, True, True, budget_inclusive=inclusive
+        )
+
+
+def test_vocabulary_alias_normalization() -> None:
+    assert normalize_diet("Vegetarian") == "veg"
+    assert normalize_diet("non-veg") == "nonveg"
+    assert normalize_diet("egg") == "eggetarian"
+    assert normalize_allergens(["peanuts", "moongfali", "mungfali", "milk", "tree-nuts"]) == [
+        "peanut",
+        "dairy",
+        "tree_nut",
+    ]
+    with pytest.raises(AppError) as unk:
+        normalize_allergens(["sesame"])
+    assert unk.value.code == "VALIDATION_ERROR"
 
 
 @hyp_settings(max_examples=40)

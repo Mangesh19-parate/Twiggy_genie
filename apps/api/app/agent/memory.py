@@ -13,6 +13,24 @@ class ChatRepoProto(Protocol):
     async def set_pending_confirmation(
         self, session_id: uuid.UUID, confirmation_id: uuid.UUID | None
     ) -> None: ...
+    async def set_confirmation_state(
+        self,
+        session_id: uuid.UUID,
+        confirmation_id: uuid.UUID | None,
+        stage: str | None,
+        cart_version: int | None,
+    ) -> None: ...
+    async def claim_confirmation_transition(
+        self,
+        session_id: uuid.UUID,
+        user_id: uuid.UUID,
+        expected_cid: uuid.UUID,
+        expected_stage: str,
+        expected_cart_version: int | None,
+        next_cid: uuid.UUID | None,
+        next_stage: str | None,
+        next_cart_version: int | None,
+    ) -> bool: ...
     async def set_request_max_total(
         self, session_id: uuid.UUID, max_total: int | None
     ) -> None: ...
@@ -54,9 +72,9 @@ class ChatRepo:
             row = (
                 await self.session.execute(
                     text(
-                        "select id, user_id, pending_confirmation_id, summary, "
-                        "request_max_total, extra_allergens, created_at "
-                        "from app.chat_sessions where id = :id and user_id = :uid"
+                        "select id, user_id, pending_confirmation_id, confirmation_stage, "
+                        "pending_cart_version, summary, request_max_total, extra_allergens, "
+                        "created_at from app.chat_sessions where id = :id and user_id = :uid"
                     ),
                     {"id": session_id, "uid": user_id},
                 )
@@ -68,8 +86,9 @@ class ChatRepo:
             await self.session.execute(
                 text(
                     "insert into app.chat_sessions (user_id) values (:uid) "
-                    "returning id, user_id, pending_confirmation_id, summary, "
-                    "request_max_total, extra_allergens, created_at"
+                    "returning id, user_id, pending_confirmation_id, confirmation_stage, "
+                    "pending_cart_version, summary, request_max_total, extra_allergens, "
+                    "created_at"
                 ),
                 {"uid": user_id},
             )
@@ -79,12 +98,71 @@ class ChatRepo:
     async def set_pending_confirmation(
         self, session_id: uuid.UUID, confirmation_id: uuid.UUID | None
     ) -> None:
+        await self.set_confirmation_state(
+            session_id,
+            confirmation_id,
+            "PREVIEW_READY" if confirmation_id is not None else None,
+            None,
+        )
+
+    async def set_confirmation_state(
+        self,
+        session_id: uuid.UUID,
+        confirmation_id: uuid.UUID | None,
+        stage: str | None,
+        cart_version: int | None,
+    ) -> None:
         await self.session.execute(
             text(
-                "update app.chat_sessions set pending_confirmation_id = :cid where id = :sid"
+                "update app.chat_sessions "
+                "set pending_confirmation_id = :cid, "
+                "    confirmation_stage = :stage, "
+                "    pending_cart_version = :ver "
+                "where id = :sid"
             ),
-            {"sid": session_id, "cid": confirmation_id},
+            {"sid": session_id, "cid": confirmation_id, "stage": stage, "ver": cart_version},
         )
+
+    async def claim_confirmation_transition(
+        self,
+        session_id: uuid.UUID,
+        user_id: uuid.UUID,
+        expected_cid: uuid.UUID,
+        expected_stage: str,
+        expected_cart_version: int | None,
+        next_cid: uuid.UUID | None,
+        next_stage: str | None,
+        next_cart_version: int | None,
+    ) -> bool:
+        row = (
+            await self.session.execute(
+                text(
+                    "update app.chat_sessions "
+                    "set pending_confirmation_id = :next_cid, "
+                    "    confirmation_stage = :next_stage, "
+                    "    pending_cart_version = :next_ver "
+                    "where id = :sid "
+                    "  and user_id = :uid "
+                    "  and pending_confirmation_id = :exp_cid "
+                    "  and coalesce(confirmation_stage, 'PREVIEW_READY') = :exp_stage "
+                    "  and (cast(:exp_ver as int) is null "
+                    "       or pending_cart_version is null "
+                    "       or pending_cart_version = cast(:exp_ver as int)) "
+                    "returning id"
+                ),
+                {
+                    "sid": session_id,
+                    "uid": user_id,
+                    "exp_cid": expected_cid,
+                    "exp_stage": expected_stage,
+                    "exp_ver": expected_cart_version,
+                    "next_cid": next_cid,
+                    "next_stage": next_stage,
+                    "next_ver": next_cart_version,
+                },
+            )
+        ).first()
+        return row is not None
 
     async def set_request_max_total(
         self, session_id: uuid.UUID, max_total: int | None
