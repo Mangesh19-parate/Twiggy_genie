@@ -67,11 +67,35 @@ export interface OrderDetail {
   timeline: { status: string; at: string }[];
 }
 
+export const ORDER_STAGES = [
+  "PLACED",
+  "ACCEPTED",
+  "PREPARING",
+  "OUT_FOR_DELIVERY",
+  "DELIVERED",
+] as const;
+
+export const TERMINAL_ORDER_STATUSES = new Set(["DELIVERED", "CANCELLED"]);
+
+export type OrderStreamStatus = "live" | "reconnecting" | "interrupted" | "closed";
+
 export interface ChatToolTrace {
   name: string;
   is_error?: boolean;
   status: "running" | "done" | "error";
+  startedAt?: number;
+  durationMs?: number;
+  errorCode?: string;
 }
+
+export type TicketState =
+  | "PREVIEW_READY"
+  | "SUBMITTING"
+  | "AWAITING_SECOND_APPROVAL"
+  | "CONFIRMED"
+  | "EXPIRED"
+  | "INVALIDATED"
+  | "FAILED";
 
 export interface ChatMessageItem {
   id: string;

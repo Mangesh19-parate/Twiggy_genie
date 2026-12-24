@@ -2,9 +2,9 @@
 
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { apiFetch, ApiClientError } from "@/shared/api";
+import { apiFetch, ApiClientError, subscribeOrderEvents } from "@/shared/api";
 import { Nav } from "@/shared/Nav";
-import type { OrderDetail } from "@/shared/types";
+import { TERMINAL_ORDER_STATUSES, type OrderDetail, type OrderStreamStatus } from "@/shared/types";
 
 const CANCELLABLE = new Set(["PLACED", "ACCEPTED"]);
 
@@ -13,6 +13,8 @@ export function OrdersScreen() {
   const [orders, setOrders] = useState<OrderDetail[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [streamStatus, setStreamStatus] = useState<Record<string, OrderStreamStatus>>({});
+  const [streamEpoch, setStreamEpoch] = useState(0);
 
   useEffect(() => {
     apiFetch<OrderDetail[]>("/api/orders")
@@ -27,28 +29,35 @@ export function OrdersScreen() {
       .finally(() => setLoading(false));
   }, [router]);
 
-  const activeOrderIds = orders
-    .filter((o) => o.status !== "DELIVERED" && o.status !== "CANCELLED")
-    .map((o) => o.order_id)
+  const activeOrderIds = Array.from(
+    new Set(
+      orders
+        .filter((o) => !TERMINAL_ORDER_STATUSES.has(o.status))
+        .map((o) => o.order_id)
+    )
+  )
+    .sort()
     .join(",");
 
   // Live SSE tracking for active orders
   useEffect(() => {
     if (!activeOrderIds) return;
-    const sources = activeOrderIds.split(",").map((orderId) => {
-      const es = new EventSource(`/api/orders/${orderId}/events`);
-      es.onmessage = (ev) => {
-        const updated = JSON.parse(ev.data) as OrderDetail;
-        setOrders((prev) =>
-          prev.map((o) => (o.order_id === updated.order_id ? updated : o))
-        );
-      };
-      return es;
-    });
+    const cleanups = activeOrderIds.split(",").map((orderId) =>
+      subscribeOrderEvents(orderId, {
+        onUpdate: (updated) => {
+          setOrders((prev) =>
+            prev.map((o) => (o.order_id === updated.order_id ? updated : o))
+          );
+        },
+        onStatusChange: (st) => {
+          setStreamStatus((prev) => ({ ...prev, [orderId]: st }));
+        },
+      })
+    );
     return () => {
-      sources.forEach((es) => es.close());
+      cleanups.forEach((fn) => fn());
     };
-  }, [activeOrderIds]);
+  }, [activeOrderIds, streamEpoch]);
 
   async function onCancel(orderId: string) {
     setError(null);
@@ -123,6 +132,15 @@ export function OrdersScreen() {
                       </span>
                     ))}
                   </div>
+                  {streamStatus[order.order_id] === "interrupted" && (
+                    <button
+                      type="button"
+                      onClick={() => setStreamEpoch((n) => n + 1)}
+                      className="rounded-md border border-border px-3 py-1 font-semibold text-ink hover:border-leaf focus:outline-none focus:ring-2 focus:ring-leaf"
+                    >
+                      Reconnect live updates
+                    </button>
+                  )}
                   {CANCELLABLE.has(order.status) && (
                     <button
                       type="button"

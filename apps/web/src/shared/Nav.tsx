@@ -22,19 +22,19 @@ export function Nav() {
 
   return (
     <header className="border-b border-border bg-panel">
-      <div className="mx-auto flex max-w-6xl items-center justify-between px-4 py-3">
-        <div className="flex items-center gap-6">
+      <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-2 px-4 py-3">
+        <div className="flex flex-wrap items-center gap-3 sm:gap-6">
           <Link href="/" className="text-lg font-bold tracking-tight text-ink">
             Twiggy Genie
           </Link>
-          <nav className="flex items-center gap-1 sm:gap-2" aria-label="Primary">
+          <nav className="flex flex-wrap items-center gap-1 sm:gap-2" aria-label="Primary">
             {LINKS.map((item) => {
               const active = pathname === item.href;
               return (
                 <Link
                   key={item.href}
                   href={item.href}
-                  className={`rounded-md px-3 py-1.5 text-sm font-medium focus:outline-none focus:ring-2 focus:ring-leaf ${
+                  className={`rounded-md px-2.5 py-1.5 text-xs font-medium sm:px-3 sm:text-sm focus:outline-none focus:ring-2 focus:ring-leaf ${
                     active
                       ? "bg-leaf text-white dark:text-surface"
                       : "text-muted hover:text-ink"
