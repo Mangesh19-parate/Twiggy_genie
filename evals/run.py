@@ -16,6 +16,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from httpx import ASGITransport, AsyncClient
+from sqlalchemy import text
+
 from app.agent.llm import GroqLLMClient, LLMResponse
 from app.agent.loop import GenieAgent, MCPHttpCaller
 from app.agent.memory import ChatRepo
@@ -34,11 +37,8 @@ from app.modules.catalog.service import CatalogService
 from app.modules.orders.repo import OrderRepo
 from app.modules.orders.service import OrderService
 from app.modules.profile.repo import ProfileRepo
-from httpx import ASGITransport, AsyncClient
-from sqlalchemy import text
-from tests.test_phase5_agent import InMemoryAgentStore
-
 from evals.judge import compute_case_feasibility, evaluate_case_outcome
+from tests.test_phase5_agent import InMemoryAgentStore
 
 ROOT = Path(__file__).resolve().parents[1]
 SAMPLE_PATH = ROOT / "twiggy_genie_v1" / "intents.json"
