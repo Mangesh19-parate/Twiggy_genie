@@ -192,7 +192,8 @@ class OrderRepo:
         rows = (
             await self.session.execute(
                 text(
-                    "select o.id, o.restaurant_id, r.name as restaurant_name, o.total, "
+                    "select o.id, o.restaurant_id, r.name as restaurant_name, "
+                    "o.confirmation_id, o.total, "
                     "o.eta_minutes, o.address_snapshot, o.placed_at, o.cancelled_at "
                     "from app.orders o join app.restaurants r on r.id = o.restaurant_id "
                     "where o.user_id = :uid order by o.placed_at desc limit :limit"
