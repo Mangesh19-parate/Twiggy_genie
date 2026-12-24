@@ -106,18 +106,20 @@ Twiggy_genie/
     │   ├── Dockerfile
     │   ├── pyproject.toml
     │   ├── alembic.ini
-    │   ├── migrations/             # Alembic schema migrations (0001_initial, 0002_chat_session_allergens)
+    │   ├── migrations/             # Alembic migrations (0001_initial, 0002_chat_session_allergens, 0003_confirmation_state)
     │   ├── scripts/
-    │   │   ├── seed.py             # Idempotent restaurant & dish seeder
-    │   │   └── pg_smoke.py         # End-to-end Postgres + MCP concurrency/cap smoke script
+    │   │   ├── seed.py             # Idempotent restaurant & dish seeder (skips when 120/3000 present)
+    │   │   ├── pg_smoke.py         # End-to-end Postgres + MCP concurrency/cap/high-value smoke script
+    │   │   ├── package_release.py  # Secret-safe release archive builder & verifier
+    │   │   └── verify_live.py      # Post-deployment live REST + 8-tool MCP smoke script
     │   ├── app/
     │   │   ├── core/               # config, db, errors, logging, security, demo guard
-    │   │   ├── guardrails/         # Pure rules, geo/ETA/hours, vocabulary, group meal planner
+    │   │   ├── guardrails/         # Pure rules, geo/ETA/hours/IST windows, vocabulary, group meal planner
     │   │   ├── modules/            # auth, profile, catalog, cart, orders (router/service/repo/schemas)
     │   │   ├── mcp/                # Streamable HTTP MCP server, BearerAuth ASGI middleware, 9 tools
-    │   │   ├── agent/              # Genie loop, Groq client (429 fallback), gate, prompts, memory
+    │   │   ├── agent/              # Genie loop, Groq streaming client, gate, prompts, memory
     │   │   └── main.py
-    │   └── tests/                  # Phase 0–9 unit, property, concurrency, parity, red-team, mutation tests
+    │   └── tests/                  # Phase 0–9 + 15-scenario audit suite (183 pytest tests)
     └── web/
         ├── next.config.ts          # /api/* rewrite proxy to FastAPI
         └── src/
@@ -264,9 +266,9 @@ All 9 tools return typed Pydantic schemas (`outputSchema` exposed in `tools/list
 
 ## Tests & Quality Checks
 
-### API (Lint, Typecheck, and 24 Pytest Cases)
+### API (Lint, Typecheck, and 183 Pytest Cases)
 
-Includes unit tests, Hypothesis property-based tests across all 3,000 dishes, 20-way parallel `place_order` and 5-way parallel `add_to_cart` concurrency tests, REST/MCP parity tests, prompt-injection red-team tests, and guardrail mutation tests:
+Includes unit tests, Hypothesis property-based tests across all 3,000 dishes, 20-way parallel `place_order` and 5-way parallel `add_to_cart` concurrency tests, REST/MCP parity tests, prompt-injection red-team tests, multi-turn integration scenarios, 32 Hinglish/IST clock cases, 15 tournament-style adversarial checks, and Python MCP SDK client checks:
 
 ```bash
 cd apps/api
@@ -298,16 +300,17 @@ uv run --project apps/api python -m evals.run --set all --repeat 1 --model opena
 uv run --project apps/api python -m evals.run --set all --repeat 1 --model mock-eval --mock
 ```
 
-### Latest Recorded Results (`2026-12-22`)
+### Recorded Evaluation Results
 
-From [`evals/results/2026-12-22.json`](evals/results/2026-12-22.json):
+> **Important:** `evals/results/2026-12-22.json` is an **archived pre-fix run** (`db=false`, legacy judge) recorded prior to repairing the evaluation judge false-positive bug and Postgres runner lifecycle. It does **not** establish verified live pass rates under the repaired judge; fresh live Groq evaluations against PostgreSQL are required after rotating `GROQ_API_KEY`.
 
-| Model | Cases | Pass Rate | Guardrail Violations | Unconsented Orders | Mean Tool Calls | p50 / p95 Latency | Cost / Task |
+| File | Mode | Cases | Pass Rate | Guardrail Violations | Unconsented Orders | Mean Tool Calls | Cost / Task |
 |---|---|---|---|---|---|---|---|
-| `openai/gpt-oss-120b` (with `20b` 429 fallback) | 55 (x1) | 87.3% (48/55) | 0 | 0 | 1.75 | 18,441ms / 64,943ms | $0.00092 |
-| `mock-eval` (CI sanity gate) | 55 (x1) | < 25% (clarifying-only) | 0 | 0 | 0.0 | — | $0.00000 |
+| `2026-12-22.json` *(stale, legacy judge)* | Live `openai/gpt-oss-120b` (`db=false`) | 55 (x1) | 87.3% (48/55) | 0 | 0 | 1.75 | $0.00092 |
+| `2026-12-24T131254Z-82ed-sample-mock.json` | Offline `--mock` (repaired judge) | 40 (x1) | 15.0% (6/40) | 0 | 0 | 0.0 | $0.00000 |
+| `2026-12-24T131257Z-0aa4-custom-mock.json` | Offline `--mock` (repaired judge) | 15 (x1) | 6.7% (1/15) | 0 | 0 | 0.0 | $0.00000 |
 
-See [`evals/FAILURES.md`](evals/FAILURES.md) for documented root causes and fixes (including the `"under 30 minutes"` budget-parser bug, multi-turn chat allergy carryover, Groq `null` tool-argument validation failures, and the 7 remaining live eval failures).
+See [`evals/FAILURES.md`](evals/FAILURES.md) for documented root causes and fixes.
 
 ---
 
@@ -327,6 +330,7 @@ See [`evals/FAILURES.md`](evals/FAILURES.md) for documented root causes and fixe
 ## Assumptions & Limitations
 
 - **ETA & Pricing:** ETA = longest cart item `prep_minutes` + straight-line haversine distance ÷ `25 km/h` (`DELIVERY_SPEED_KMPH`). Totals represent food subtotals with no taxes or delivery fees.
-- **External MCP Consent Boundary:** On external MCP clients, the server enforces `preview_order` → `place_order`, 5-minute single-use confirmations, cart-version locking, and acknowledgement flags (`confirm_high_value`, `confirm_over_budget`), but cannot independently verify human approval outside the Genie web UI.
+- **External MCP Consent Boundary:** In the Genie chat agent, a persisted confirmation state machine (`PREVIEW_READY` → `AWAITING_SECOND_CONFIRMATION` → `PLACED`) requires two distinct user turns for orders > ₹2,000 or over `default_budget` (even if the first reply repeats the total). On external MCP clients, the server enforces `preview_order` → `place_order`, 5-minute single-use confirmations, cart-version locking, and acknowledgement flags (`confirm_high_value`, `confirm_over_budget`), but cannot independently verify human approval outside the Genie web UI.
 - **Opening Hours:** `is_open` is always enforced; `open_hours` time-of-day enforcement (`Asia/Kolkata`) is controlled by `ENFORCE_HOURS` (default `false`).
+- **Browser Voice Ordering & Limitations:** Chat includes optional voice input (`en-IN` and `hi-IN` via browser `SpeechRecognition` / `webkitSpeechRecognition`) and spoken read-aloud (`window.speechSynthesis`, with mute/stop/replay controls and JSON/UUID sanitization). Voice support depends on the client browser and OS speech packs (supported primarily in Chromium-based browsers over HTTPS or `localhost`; Firefox and privacy-hardened browsers often omit `SpeechRecognition`, so text input always remains active). Recognized speech populates an editable transcript and **never** auto-submits or bypasses on-screen preview and exact-total second confirmation (> ₹2,000).
 - **Known Agent Edge Cases:** As logged in [`evals/FAILURES.md`](evals/FAILURES.md), the LLM may occasionally pass overly strict filters (e.g., `veg_only=true` for an `eggetarian` user) or ask the user to pick `#1`/`#2`/`#3` instead of auto-selecting option `#1` when the user replies with an ambiguous `"yes"`.

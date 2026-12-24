@@ -69,11 +69,10 @@ Dependency direction: `router/tool → service → repo`, and `service → guard
 A limit the model forgets to pass is not enforced, so Genie does not rely on the model alone. Before the model runs, `agent/gate.py` scans the user's text for "under ₹N" and allergy statements. It stores them (`chat_sessions.request_max_total`, `chat_sessions.extra_allergens`, `carts.extra_allergens`) and adds them to tool calls itself. On external MCP clients only the profile and the arguments the client sends can be enforced.
 
 ## Agent loop limits
-- At most 8 tool calls per turn, then ask the user.
-- `gpt-oss` models do not run tool calls in parallel, so tool results must be rich enough to avoid chains.
-- Tool results are compact: top 5 restaurants, top 3 dishes each.
-- Send a rolling summary plus the last 6 turns. Cart and constraints are re-read from the server, never from memory.
-- On 429, honour the retry headers, then fail with a clear message. Never retry `place_order` automatically.
+- At most 8 attempted tool calls per turn (including invalid, malformed JSON, and schema-rejected calls) and 3 invalid retries, with a 45s turn timeout and 10-round loop cap.
+- Structured conversation state (`active_restaurant`, `selected_items`, `recent_recommendations`, `preferred_language`) is stored cleanly in `app.chat_sessions.summary`; cart and constraints are always re-read from server state.
+- `GroqLLMClient.stream_complete` forwards real incremental text chunks over SSE without fake timers.
+- Uncertain `place_order` network errors never auto-retry; `_reconcile_uncertain_placement` checks `app.orders` by `confirmation_id` and unconsumed confirmation state before allowing another attempt.
 
 ## Mounting MCP
 ```python
@@ -104,9 +103,11 @@ app.mount("/", BearerAuth(mcp_app))  # serves /mcp
 | Delivery address | Profile only; no tool can set it |
 | Chat text | Cannot loosen profile constraints |
 | "Yes" | Deterministic matcher in code; orders > ₹2,000 or over budget require a second explicit yes repeating the total |
+| `ALLOWED_HOSTS` | Auto-includes platform `PORT` internal `MCP_URL` netloc (`127.0.0.1:$PORT`) alongside configured public API hostnames |
+| Migrations & seed | `migrations/versions/0003_confirmation_state.py` persists `confirmation_stage` and `pending_cart_version`; `seed.py` skips re-upsert when `(120, 3000)` catalog rows already exist |
 
 ## Limit to be honest about
-On an external MCP client the server cannot prove that a human approved anything. It enforces preview-then-place, expiry, single use and acknowledgement flags. It does not enforce consent.
+On an external MCP client the server cannot prove that a human approved anything. It enforces preview-then-place, expiry, single use, cart-version locking and acknowledgement flags, whereas Genie additionally enforces a server-persisted two-step confirmation state machine (`PREVIEW_READY` → `AWAITING_SECOND_CONFIRMATION` → `PLACED`) for > ₹2,000 or over-budget orders. It does not enforce human consent for external MCP clients.
 
 ## Observability
 Every request has a `request_id`. Each agent turn stores model, tokens, latency, tool names, error codes and outcome in `agent_traces`. Never log passwords, tokens or full addresses.
