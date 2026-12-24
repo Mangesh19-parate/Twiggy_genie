@@ -55,56 +55,54 @@ async def seed(data_dir: Path) -> None:
     engine = get_engine()
 
     async with engine.begin() as conn:
-        for r in restaurants:
-            await conn.execute(
-                text(
-                    """
-                    insert into app.restaurants
-                      (id, name, city, cuisine, description, lat, lng,
-                       rating, open_hours, is_open, price_band)
-                    values
-                      (:id, :name, :city, :cuisine, :description, :lat, :lng,
-                       :rating, :open_hours, :is_open, :price_band)
-                    on conflict (id) do update set
-                      name = excluded.name,
-                      city = excluded.city,
-                      cuisine = excluded.cuisine,
-                      description = excluded.description,
-                      lat = excluded.lat,
-                      lng = excluded.lng,
-                      rating = excluded.rating,
-                      open_hours = excluded.open_hours,
-                      is_open = excluded.is_open,
-                      price_band = excluded.price_band
-                    """
-                ),
-                r,
-            )
+        await conn.execute(
+            text(
+                """
+                insert into app.restaurants
+                  (id, name, city, cuisine, description, lat, lng,
+                   rating, open_hours, is_open, price_band)
+                values
+                  (:id, :name, :city, :cuisine, :description, :lat, :lng,
+                   :rating, :open_hours, :is_open, :price_band)
+                on conflict (id) do update set
+                  name = excluded.name,
+                  city = excluded.city,
+                  cuisine = excluded.cuisine,
+                  description = excluded.description,
+                  lat = excluded.lat,
+                  lng = excluded.lng,
+                  rating = excluded.rating,
+                  open_hours = excluded.open_hours,
+                  is_open = excluded.is_open,
+                  price_band = excluded.price_band
+                """
+            ),
+            restaurants,
+        )
 
-        for d in dishes:
-            await conn.execute(
-                text(
-                    """
-                    insert into app.dishes
-                      (id, restaurant_id, name, veg_type, jain_friendly,
-                       spice_level, allergens, price, prep_minutes, rating)
-                    values
-                      (:id, :restaurant_id, :name, :veg_type, :jain_friendly,
-                       :spice_level, :allergens, :price, :prep_minutes, :rating)
-                    on conflict (id) do update set
-                      restaurant_id = excluded.restaurant_id,
-                      name = excluded.name,
-                      veg_type = excluded.veg_type,
-                      jain_friendly = excluded.jain_friendly,
-                      spice_level = excluded.spice_level,
-                      allergens = excluded.allergens,
-                      price = excluded.price,
-                      prep_minutes = excluded.prep_minutes,
-                      rating = excluded.rating
-                    """
-                ),
-                d,
-            )
+        await conn.execute(
+            text(
+                """
+                insert into app.dishes
+                  (id, restaurant_id, name, veg_type, jain_friendly,
+                   spice_level, allergens, price, prep_minutes, rating)
+                values
+                  (:id, :restaurant_id, :name, :veg_type, :jain_friendly,
+                   :spice_level, :allergens, :price, :prep_minutes, :rating)
+                on conflict (id) do update set
+                  restaurant_id = excluded.restaurant_id,
+                  name = excluded.name,
+                  veg_type = excluded.veg_type,
+                  jain_friendly = excluded.jain_friendly,
+                  spice_level = excluded.spice_level,
+                  allergens = excluded.allergens,
+                  price = excluded.price,
+                  prep_minutes = excluded.prep_minutes,
+                  rating = excluded.rating
+                """
+            ),
+            dishes,
+        )
 
     await engine.dispose()
     print(f"Seeded {len(restaurants)} restaurants and {len(dishes)} dishes.")
