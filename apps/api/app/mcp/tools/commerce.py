@@ -106,6 +106,7 @@ def register_commerce_tools(mcp: MCPServer) -> None:
         min_rating: float | None = None,
         max_eta_minutes: int | None = None,
         min_spice: int | None = None,
+        max_spice: int | None = None,
         limit: int = 5,
         extra_allergens: list[str] | None = None,
     ) -> SearchRestaurantsResponse:
@@ -122,6 +123,7 @@ def register_commerce_tools(mcp: MCPServer) -> None:
                     min_rating=min_rating,
                     max_eta_minutes=max_eta_minutes,
                     min_spice=min_spice,
+                    max_spice=max_spice,
                     limit=limit,
                     extra_allergens=extra_allergens,
                 )
@@ -162,11 +164,19 @@ def register_commerce_tools(mcp: MCPServer) -> None:
             )
 
     @mcp.tool()
-    async def update_cart_item(dish_id: str, quantity: int) -> CartResponse:
+    async def update_cart_item(
+        dish_id: str,
+        quantity: int,
+        extra_allergens: list[str] | None = None,
+    ) -> CartResponse:
         """Set a cart item's exact quantity (0 removes the item)."""
         uid = _require_user_id()
         async with default_services() as svc:
-            return await _call(lambda: svc.cart.update_cart_item(uid, dish_id, quantity))
+            return await _call(
+                lambda: svc.cart.update_cart_item(
+                    uid, dish_id, quantity, extra_allergens=extra_allergens
+                )
+            )
 
     @mcp.tool()
     async def view_cart() -> CartResponse:

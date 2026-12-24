@@ -11,7 +11,7 @@ from typing import Any
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 
-from app.agent.gate import extract_max_total
+from app.agent.gate import extract_max_total, parse_hinglish_intent
 from app.agent.llm import GroqLLMClient, LLMResponse, LLMToolCall
 from app.agent.loop import GenieAgent, MCPHttpCaller
 from app.agent.router import get_chat_repo
@@ -376,6 +376,8 @@ class DemoStore:
             "id": sid,
             "user_id": user_id,
             "pending_confirmation_id": None,
+            "confirmation_stage": None,
+            "pending_cart_version": None,
             "summary": None,
             "request_max_total": None,
             "extra_allergens": [],
@@ -388,7 +390,53 @@ class DemoStore:
     async def set_pending_confirmation(
         self, session_id: uuid.UUID, confirmation_id: uuid.UUID | None
     ) -> None:
-        self.chat_sessions[session_id]["pending_confirmation_id"] = confirmation_id
+        await self.set_confirmation_state(
+            session_id,
+            confirmation_id,
+            "PREVIEW_READY" if confirmation_id is not None else None,
+            None,
+        )
+
+    async def set_confirmation_state(
+        self,
+        session_id: uuid.UUID,
+        confirmation_id: uuid.UUID | None,
+        stage: str | None,
+        cart_version: int | None,
+    ) -> None:
+        sess = self.chat_sessions[session_id]
+        sess["pending_confirmation_id"] = confirmation_id
+        sess["confirmation_stage"] = stage
+        sess["pending_cart_version"] = cart_version
+
+    async def claim_confirmation_transition(
+        self,
+        session_id: uuid.UUID,
+        user_id: uuid.UUID,
+        expected_cid: uuid.UUID,
+        expected_stage: str,
+        expected_cart_version: int | None,
+        next_cid: uuid.UUID | None,
+        next_stage: str | None,
+        next_cart_version: int | None,
+    ) -> bool:
+        sess = self.chat_sessions.get(session_id)
+        if not sess or sess["user_id"] != user_id:
+            return False
+        cur_stage = sess.get("confirmation_stage") or "PREVIEW_READY"
+        cur_ver = sess.get("pending_cart_version")
+        if sess.get("pending_confirmation_id") != expected_cid or cur_stage != expected_stage:
+            return False
+        if (
+            expected_cart_version is not None
+            and cur_ver is not None
+            and cur_ver != expected_cart_version
+        ):
+            return False
+        sess["pending_confirmation_id"] = next_cid
+        sess["confirmation_stage"] = next_stage
+        sess["pending_cart_version"] = next_cart_version
+        return True
 
     async def set_request_max_total(
         self, session_id: uuid.UUID, max_total: int | None
@@ -473,13 +521,27 @@ class DemoLLMClient:
         last = messages[-1]
         if last["role"] == "user":
             text = str(last["content"])
+            low = text.lower()
+            hi = parse_hinglish_intent(text)
+            if "preview" in low and "cart" in low:
+                return LLMResponse(
+                    content="",
+                    tool_calls=[LLMToolCall("demo_prev", "preview_order", {})],
+                    model="demo-local",
+                )
             max_price = extract_max_total(text)
             args: dict[str, Any] = {"limit": 3}
             if max_price is not None:
                 args["max_price"] = max_price
-            if "spicy" in text.lower():
-                args["min_spice"] = 3
-            if "south indian" in text.lower():
+            if hi.veg_only is not None:
+                args["veg_only"] = hi.veg_only
+            if hi.min_spice is not None:
+                args["min_spice"] = hi.min_spice
+            if hi.max_spice is not None:
+                args["max_spice"] = hi.max_spice
+            if hi.max_eta_minutes is not None:
+                args["max_eta_minutes"] = hi.max_eta_minutes
+            if "south indian" in low:
                 args["cuisine"] = "South Indian"
             return LLMResponse(
                 content="",
@@ -491,25 +553,40 @@ class DemoLLMClient:
             prev_calls = messages[-2].get("tool_calls") or []
             last_tool = prev_calls[0]["function"]["name"] if prev_calls else ""
             payload = json.loads(str(last["content"]))
+            user_txt = next(
+                (
+                    str(m.get("content", ""))
+                    for m in reversed(messages)
+                    if m.get("role") == "user"
+                ),
+                "",
+            )
+            user_hi = parse_hinglish_intent(user_txt)
 
             if last_tool == "search_restaurants":
                 rests = [r for r in payload.get("restaurants", []) if r.get("is_open")]
                 if rests and rests[0].get("matching_dishes"):
                     dish = rests[0]["matching_dishes"][0]
+                    qty = user_hi.quantity or (
+                        10 if ("10" in user_txt.lower() or "team" in user_txt.lower()) else 1
+                    )
                     return LLMResponse(
                         content="",
                         tool_calls=[
                             LLMToolCall(
                                 "demo_add",
                                 "add_to_cart",
-                                {"dish_id": dish["id"], "quantity": 1, "replace_cart": True},
+                                {"dish_id": dish["id"], "quantity": qty, "replace_cart": True},
                             )
                         ],
                         model="demo-local",
                     )
                 return LLMResponse(
                     content=(
-                        "No open matching dishes found under those constraints. "
+                        "In sharton par koi khuli dish nahi mili. "
+                        "Price ya delivery time thoda badha kar dekhein."
+                        if user_hi.language == "hinglish"
+                        else "No open matching dishes found under those constraints. "
                         "Try relaxing price or ETA."
                     ),
                     model="demo-local",
@@ -527,6 +604,16 @@ class DemoLLMClient:
                     f"{it['quantity']}x {it['name']} (₹{it['unit_price']})"
                     for it in payload.get("items", [])
                 )
+                if user_hi.language == "hinglish":
+                    return LLMResponse(
+                        content=(
+                            f"{payload['restaurant_name']} se ticket tayyar hai: "
+                            f"{items} — Total ₹{payload['total']}, "
+                            f"ETA {payload['eta_minutes']} min. "
+                            "Confirm karne ke liye 'haan' ya button dabayein."
+                        ),
+                        model="demo-local",
+                    )
                 return LLMResponse(
                     content=(
                         f"Prepared your order ticket from {payload['restaurant_name']}: "

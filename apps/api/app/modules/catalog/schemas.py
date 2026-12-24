@@ -14,6 +14,7 @@ class DishOut(BaseModel):
     rating: float | None = None
     allowed: bool = True
     blocked_reason: str | None = None
+    recommendation_reason: str | None = None
 
 
 class RestaurantOut(BaseModel):

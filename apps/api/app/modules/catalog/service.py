@@ -1,10 +1,11 @@
 import re
 import uuid
+from datetime import datetime
 from typing import Any, Protocol
 
 from app.core.config import get_settings
 from app.core.errors import AppError
-from app.guardrails.geo import compute_eta_minutes, is_open_now
+from app.guardrails.geo import compute_eta_minutes, is_open_now, time_recommendation_score
 from app.guardrails.rules import check_dish_allowed
 from app.guardrails.vocabulary import normalize_allergens
 from app.modules.catalog.schemas import (
@@ -40,9 +41,31 @@ _STOP_WORDS = frozenset(
         "light",
         "mild",
         "hot",
+        "kuch",
+        "wala",
+        "wali",
+        "wale",
+        "chahiye",
+        "dikhao",
+        "batao",
+        "dijiye",
+        "laao",
+        "tak",
+        "andar",
+        "ke",
+        "se",
+        "mein",
+        "jaldi",
+        "delivery",
+        "veg",
+        "shakahari",
+        "aur",
+        "ya",
+        "bhai",
     }
 )
-_SPICE_WORDS = frozenset({"spicy", "teekha", "tikha", "masaledar"})
+_SPICE_WORDS = frozenset({"spicy", "teekha", "tikha", "masaledar", "karara"})
+_MILD_WORDS = frozenset({"mild", "halka"})
 _DESSERT_WORDS = frozenset({"sweet", "dessert", "desserts", "meetha", "mithai"})
 _DESSERT_DISH_TOKENS = (
     "jamun",
@@ -85,7 +108,12 @@ class CartAllergenReaderProto(Protocol):
     async def get_active_cart(self, user_id: uuid.UUID) -> dict[str, Any] | None: ...
 
 
-def _dish_to_out(d: dict[str, Any], allowed: bool, reason: str | None) -> DishOut:
+def _dish_to_out(
+    d: dict[str, Any],
+    allowed: bool,
+    reason: str | None,
+    recommendation_reason: str | None = None,
+) -> DishOut:
     return DishOut(
         id=d["id"],
         restaurant_id=d["restaurant_id"],
@@ -99,26 +127,46 @@ def _dish_to_out(d: dict[str, Any], allowed: bool, reason: str | None) -> DishOu
         rating=float(d["rating"]) if d.get("rating") is not None else None,
         allowed=allowed,
         blocked_reason=reason,
+        recommendation_reason=recommendation_reason,
     )
 
 
 def _parse_query(
-    query: str | None, min_spice: int | None
-) -> tuple[list[str], int | None, bool]:
+    query: str | None, min_spice: int | None, max_spice: int | None = None
+) -> tuple[list[str], int | None, int | None, bool]:
     if not query:
-        return [], min_spice, False
-    raw_tokens = re.findall(r"[a-z0-9]+", query.lower())
-    eff_spice = min_spice
+        return [], min_spice, max_spice, False
+    q_low = query.lower()
+    raw_tokens = re.findall(r"[a-z0-9]+", q_low)
+    eff_min_spice = min_spice
+    eff_max_spice = max_spice
     wants_dessert = False
+    is_mild_phrase = bool(
+        re.search(r"\b(?:kam\s+(?:spicy|teekha|tikha)|less\s+spicy|low\s+spice)\b", q_low)
+    )
     kept: list[str] = []
-    for tok in raw_tokens:
-        if tok in _SPICE_WORDS:
-            eff_spice = max(eff_spice or 0, 3)
+    skip_next_spice = False
+    for idx, tok in enumerate(raw_tokens):
+        if skip_next_spice:
+            skip_next_spice = False
+            continue
+        if (
+            tok in {"kam", "less", "low"}
+            and idx + 1 < len(raw_tokens)
+            and raw_tokens[idx + 1] in _SPICE_WORDS | {"spice"}
+        ):
+            eff_max_spice = min(eff_max_spice, 2) if eff_max_spice is not None else 2
+            skip_next_spice = True
+            continue
+        if tok in _MILD_WORDS:
+            eff_max_spice = min(eff_max_spice, 2) if eff_max_spice is not None else 2
+        elif tok in _SPICE_WORDS and not is_mild_phrase:
+            eff_min_spice = max(eff_min_spice or 0, 3)
         elif tok in _DESSERT_WORDS:
             wants_dessert = True
-        elif tok not in _STOP_WORDS:
+        elif tok not in _STOP_WORDS and not tok.isdigit():
             kept.append(tok)
-    return kept, eff_spice, wants_dessert
+    return kept, eff_min_spice, eff_max_spice, wants_dessert
 
 
 class CatalogService:
@@ -156,14 +204,18 @@ class CatalogService:
         min_rating: float | None = None,
         max_eta_minutes: int | None = None,
         min_spice: int | None = None,
+        max_spice: int | None = None,
         limit: int = 5,
         extra_allergens: list[str] | None = None,
+        now_utc: datetime | None = None,
     ) -> SearchRestaurantsResponse:
         settings = get_settings()
         profile, blocked = await self._user_context(user_id, extra_allergens)
         restaurants = await self.catalog_repo.list_restaurants_in_city(profile["city"])
 
-        q_tokens, eff_min_spice, wants_dessert = _parse_query(query, min_spice)
+        q_tokens, eff_min_spice, eff_max_spice, wants_dessert = _parse_query(
+            query, min_spice, max_spice
+        )
         c_filter = cuisine.strip().lower() if cuisine else None
 
         candidate_rests: list[dict[str, Any]] = []
@@ -181,16 +233,28 @@ class CatalogService:
         for d in dishes:
             by_rest.setdefault(d["restaurant_id"], []).append(d)
 
-        results: list[RestaurantOut] = []
+        results: list[tuple[float, RestaurantOut]] = []
+        has_explicit_pref = bool(
+            q_tokens
+            or c_filter
+            or wants_dessert
+            or eff_min_spice is not None
+            or eff_max_spice is not None
+        )
         for r in candidate_rests:
             rest_text = f"{r['name']} {r['cuisine']}".lower()
             rest_matches_q = bool(q_tokens and all(t in rest_text for t in q_tokens))
             rest_is_dessert = "dessert" in r["cuisine"].lower()
             opened, _ = is_open_now(
-                bool(r["is_open"]), r["open_hours"], settings.enforce_hours
+                bool(r["is_open"]),
+                r["open_hours"],
+                settings.enforce_hours,
+                now_utc=now_utc,
             )
+            if not opened:
+                continue
 
-            matched_dishes: list[DishOut] = []
+            scored_dishes: list[tuple[float, int, DishOut]] = []
             for d in by_rest.get(r["id"], []):
                 allowed, _, _ = check_dish_allowed(
                     profile["diet"],
@@ -207,6 +271,8 @@ class CatalogService:
                 if max_price is not None and int(d["price"]) > max_price:
                     continue
                 if eff_min_spice is not None and int(d["spice_level"]) < eff_min_spice:
+                    continue
+                if eff_max_spice is not None and int(d["spice_level"]) > eff_max_spice:
                     continue
                 dish_text = f"{d['name']} {rest_text}".lower()
                 if q_tokens and not rest_matches_q and not all(t in dish_text for t in q_tokens):
@@ -226,36 +292,56 @@ class CatalogService:
                 )
                 if max_eta_minutes is not None and eta > max_eta_minutes:
                     continue
-                matched_dishes.append(_dish_to_out(d, True, None))
+                t_score, t_reason = time_recommendation_score(d, r, eta, now_utc=now_utc)
+                scored_dishes.append(
+                    (t_score, eta, _dish_to_out(d, True, None, recommendation_reason=t_reason))
+                )
 
-            if not matched_dishes:
+            if not scored_dishes:
                 continue
 
-            top_dishes = matched_dishes[:3]
-            rest_eta = compute_eta_minutes(
-                top_dishes[0].prep_minutes,
-                profile["lat"],
-                profile["lng"],
-                r["lat"],
-                r["lng"],
-                settings.delivery_speed_kmph,
-            )
+            scored_dishes.sort(key=lambda item: (-item[0], item[1], item[2].price))
+            top_dishes = [item[2] for item in scored_dishes[:3]]
+            rest_score = scored_dishes[0][0]
+            rest_eta = scored_dishes[0][1]
             results.append(
-                RestaurantOut(
-                    id=r["id"],
-                    name=r["name"],
-                    city=r["city"],
-                    cuisine=r["cuisine"],
-                    rating=float(r["rating"]) if r.get("rating") is not None else None,
-                    open_hours=r["open_hours"],
-                    is_open=opened,
-                    price_band=r.get("price_band"),
-                    eta_minutes=rest_eta,
-                    matching_dishes=top_dishes,
+                (
+                    rest_score,
+                    RestaurantOut(
+                        id=r["id"],
+                        name=r["name"],
+                        city=r["city"],
+                        cuisine=r["cuisine"],
+                        rating=float(r["rating"]) if r.get("rating") is not None else None,
+                        open_hours=r["open_hours"],
+                        is_open=opened,
+                        price_band=r.get("price_band"),
+                        eta_minutes=rest_eta,
+                        matching_dishes=top_dishes,
+                    ),
                 )
             )
 
-        results.sort(key=lambda x: (not x.is_open, -(x.rating or 0.0), x.eta_minutes, x.id))
+        if has_explicit_pref or max_eta_minutes is not None:
+            results.sort(
+                key=lambda item: (
+                    not item[1].is_open,
+                    item[1].eta_minutes if max_eta_minutes is not None else 0,
+                    -(item[1].rating or 0.0),
+                    -item[0],
+                    item[1].id,
+                )
+            )
+        else:
+            results.sort(
+                key=lambda item: (
+                    not item[1].is_open,
+                    -item[0],
+                    -(item[1].rating or 0.0),
+                    item[1].eta_minutes,
+                    item[1].id,
+                )
+            )
         capped = max(1, min(limit, 5))
         hint: str | None = None
         if not results:
@@ -267,7 +353,10 @@ class CatalogService:
                 if cuisines
                 else f"No matching options in {profile['city']}."
             )
-        return SearchRestaurantsResponse(restaurants=results[:capped], hint=hint)
+        return SearchRestaurantsResponse(
+            restaurants=[item[1] for item in results[:capped]],
+            hint=hint,
+        )
 
     async def get_menu(
         self,
