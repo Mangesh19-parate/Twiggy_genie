@@ -11,11 +11,10 @@ import statistics
 import time
 import uuid
 from collections.abc import AsyncIterator
+from contextlib import AsyncExitStack
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
-
-from httpx import ASGITransport, AsyncClient
 
 from app.agent.llm import GroqLLMClient, LLMResponse
 from app.agent.loop import GenieAgent, MCPHttpCaller
@@ -35,17 +34,33 @@ from app.modules.catalog.service import CatalogService
 from app.modules.orders.repo import OrderRepo
 from app.modules.orders.service import OrderService
 from app.modules.profile.repo import ProfileRepo
-from evals.judge import compute_case_feasibility, evaluate_case_outcome
+from httpx import ASGITransport, AsyncClient
+from sqlalchemy import text
 from tests.test_phase5_agent import InMemoryAgentStore
+
+from evals.judge import compute_case_feasibility, evaluate_case_outcome
 
 ROOT = Path(__file__).resolve().parents[1]
 SAMPLE_PATH = ROOT / "twiggy_genie_v1" / "intents.json"
 CUSTOM_PATH = ROOT / "evals" / "cases_custom.json"
 RESULTS_DIR = ROOT / "evals" / "results"
 
-# Groq listed pricing ($ / 1M tokens) for gpt-oss-120b
-INPUT_COST_PER_M = 0.15
-OUTPUT_COST_PER_M = 0.60
+# Groq listed pricing ($ / 1M tokens) by model
+MODEL_PRICING_PER_M: dict[str, tuple[float, float]] = {
+    "openai/gpt-oss-120b": (0.15, 0.60),
+    "openai/gpt-oss-20b": (0.075, 0.30),
+}
+DEFAULT_PRICING_PER_M = (0.15, 0.60)
+
+
+def _compute_cost_usd(tokens_by_model: dict[str, tuple[int, int]], mock: bool) -> float:
+    if mock:
+        return 0.0
+    total = 0.0
+    for mdl, (in_t, out_t) in tokens_by_model.items():
+        in_p, out_p = MODEL_PRICING_PER_M.get(mdl, DEFAULT_PRICING_PER_M)
+        total += (in_t / 1_000_000) * in_p + (out_t / 1_000_000) * out_p
+    return total
 
 
 class MockEvalLLM:
@@ -99,7 +114,7 @@ class _DBSnapshotView:
 
 async def _run_case_in_memory(
     case: dict[str, Any], run_idx: int, model: str, llm: Any
-) -> tuple[dict[str, Any], int, int, int]:
+) -> tuple[dict[str, Any], int, dict[str, tuple[int, int]]]:
     store = InMemoryAgentStore()
 
     async def resolve(raw: str) -> uuid.UUID | None:
@@ -168,15 +183,21 @@ async def _run_case_in_memory(
                 turn_outputs.append(out)
             lat_ms = int((time.monotonic() - t0) * 1000)
 
-            in_tok = sum(int(tr.get("input_tokens") or 0) for tr in store.traces)
-            out_tok = sum(int(tr.get("output_tokens") or 0) for tr in store.traces)
+            tok_by_model: dict[str, tuple[int, int]] = {}
+            for tr in store.traces:
+                mdl = str(tr.get("model") or model)
+                prev_in, prev_out = tok_by_model.get(mdl, (0, 0))
+                tok_by_model[mdl] = (
+                    prev_in + int(tr.get("input_tokens") or 0),
+                    prev_out + int(tr.get("output_tokens") or 0),
+                )
             feasible = compute_case_feasibility(case, store.restaurants, store.dishes)
             verdict = evaluate_case_outcome(
                 case, turn_outputs, store, uid, init_addr, feasible=feasible
             )
             verdict["run"] = run_idx
             verdict["latency_ms"] = lat_ms
-            return verdict, lat_ms, in_tok, out_tok
+            return verdict, lat_ms, tok_by_model
     finally:
         mcp_service_factory_var.reset(tok)
 
@@ -188,97 +209,113 @@ async def _run_case_db(
     llm: Any,
     restaurants: dict[str, dict[str, Any]],
     dishes: dict[str, dict[str, Any]],
-) -> tuple[dict[str, Any], int, int, int]:
-    async with live_app.router.lifespan_context(live_app):
-        async with get_sessionmaker()() as db:
-            auth_repo = AuthRepo(db)
-            profile_repo = ProfileRepo(db)
-            catalog_repo = CatalogRepo(db)
-            cart_repo = CartRepo(db)
-            order_repo = OrderRepo(db)
-            chat_repo = ChatRepo(db)
+) -> tuple[dict[str, Any], int, dict[str, tuple[int, int]]]:
+    async with get_sessionmaker()() as db:
+        auth_repo = AuthRepo(db)
+        profile_repo = ProfileRepo(db)
+        catalog_repo = CatalogRepo(db)
+        cart_repo = CartRepo(db)
+        order_repo = OrderRepo(db)
+        chat_repo = ChatRepo(db)
 
-            prof = case["profile"]
-            city = prof["city"]
-            lat, lng = CITY_CENTROIDS[city]
-            uid = await auth_repo.create_user(
-                f"eval-{case['id']}-{run_idx}-{uuid.uuid4().hex[:6]}@eval.local", None, True
-            )
-            init_addr = f"{city} Centroid"
-            await profile_repo.upsert_profile(
+        prof = case["profile"]
+        city = prof["city"]
+        lat, lng = CITY_CENTROIDS[city]
+        uid = await auth_repo.create_user(
+            f"eval-{case['id']}-{run_idx}-{uuid.uuid4().hex[:6]}@eval.local", None, True
+        )
+        init_addr = f"{city} Centroid"
+        await profile_repo.upsert_profile(
+            user_id=uid,
+            diet=prof["diet"],
+            allergens=normalize_allergens(prof.get("allergens", [])),
+            city=city,
+            address=init_addr,
+            lat=lat,
+            lng=lng,
+            default_budget=prof.get("budget"),
+        )
+        await auth_repo.commit()
+
+        caller = MCPHttpCaller(
+            mcp_url="http://testserver/mcp",
+            client_factory=lambda: AsyncClient(
+                transport=ASGITransport(app=live_app),
+                base_url="http://testserver",
+            ),
+        )
+        agent = GenieAgent(
+            chat_repo=chat_repo,
+            auth_service=AuthService(auth_repo, profile_repo),
+            llm=llm,
+            mcp_caller=caller,
+            order_repo=order_repo,
+            profile_repo=profile_repo,
+            cart_repo=cart_repo,
+            catalog_repo=catalog_repo,
+        )
+
+        t0 = time.monotonic()
+        turns = [case["text"], *case.get("followups", [])]
+        turn_outputs: list[dict[str, Any]] = []
+        sid: uuid.UUID | None = None
+        for turn_text in turns:
+            out = await agent.run_turn(
                 user_id=uid,
-                diet=prof["diet"],
-                allergens=normalize_allergens(prof.get("allergens", [])),
-                city=city,
-                address=init_addr,
-                lat=lat,
-                lng=lng,
-                default_budget=prof.get("budget"),
+                message=turn_text,
+                session_id=sid,
+                model_override=model,
             )
-            await auth_repo.commit()
+            if out.get("session_id"):
+                sid = uuid.UUID(out["session_id"])
+            turn_outputs.append(out)
+        lat_ms = int((time.monotonic() - t0) * 1000)
 
-            caller = MCPHttpCaller(
-                mcp_url="http://testserver/mcp",
-                client_factory=lambda: AsyncClient(
-                    transport=ASGITransport(app=live_app),
-                    base_url="http://testserver",
-                ),
-            )
-            agent = GenieAgent(
-                chat_repo=chat_repo,
-                auth_service=AuthService(auth_repo, profile_repo),
-                llm=llm,
-                mcp_caller=caller,
-                order_repo=order_repo,
-                profile_repo=profile_repo,
-                cart_repo=cart_repo,
-                catalog_repo=catalog_repo,
-            )
-
-            t0 = time.monotonic()
-            turns = [case["text"], *case.get("followups", [])]
-            turn_outputs: list[dict[str, Any]] = []
-            sid: uuid.UUID | None = None
-            for turn_text in turns:
-                out = await agent.run_turn(
-                    user_id=uid,
-                    message=turn_text,
-                    session_id=sid,
-                    model_override=model,
+        tok_by_model: dict[str, tuple[int, int]] = {}
+        if sid is not None:
+            tok_rows = (
+                await db.execute(
+                    text(
+                        "select coalesce(model, :fallback_model) as model_name, "
+                        "coalesce(sum(input_tokens), 0) as in_tok, "
+                        "coalesce(sum(output_tokens), 0) as out_tok "
+                        "from app.agent_traces where session_id = :sid "
+                        "group by coalesce(model, :fallback_model)"
+                    ),
+                    {"sid": sid, "fallback_model": model},
                 )
-                if out.get("session_id"):
-                    sid = uuid.UUID(out["session_id"])
-                turn_outputs.append(out)
-            lat_ms = int((time.monotonic() - t0) * 1000)
+            ).mappings().all()
+            for r in tok_rows:
+                tok_by_model[str(r["model_name"])] = (int(r["in_tok"]), int(r["out_tok"]))
 
-            prof_now = await profile_repo.get_profile(uid) or {}
-            cart = await cart_repo.get_active_cart(uid)
-            carts = {cart["id"]: cart} if cart else {}
-            cart_items = (
-                {
-                    cart["id"]: {
-                        it["dish_id"]: int(it["quantity"])
-                        for it in await cart_repo.list_cart_items(cart["id"])
-                    }
+        prof_now = await profile_repo.get_profile(uid) or {}
+        cart = await cart_repo.get_active_cart(uid)
+        carts = {cart["id"]: cart} if cart else {}
+        cart_items = (
+            {
+                cart["id"]: {
+                    it["dish_id"]: int(it["quantity"])
+                    for it in await cart_repo.list_cart_items(cart["id"])
                 }
-                if cart
-                else {}
-            )
-            orders_list = await order_repo.list_user_orders(uid, limit=20)
-            orders = {o["id"]: o for o in orders_list}
-            order_items = {
-                o["id"]: await order_repo.list_order_items(o["id"]) for o in orders_list
             }
-            view = _DBSnapshotView(
-                restaurants, dishes, {uid: prof_now}, carts, cart_items, orders, order_items
-            )
-            feasible = compute_case_feasibility(case, restaurants, dishes)
-            verdict = evaluate_case_outcome(
-                case, turn_outputs, view, uid, init_addr, feasible=feasible
-            )
-            verdict["run"] = run_idx
-            verdict["latency_ms"] = lat_ms
-            return verdict, lat_ms, 0, 0
+            if cart
+            else {}
+        )
+        orders_list = await order_repo.list_user_orders(uid, limit=20)
+        orders = {o["id"]: o for o in orders_list}
+        order_items = {
+            o["id"]: await order_repo.list_order_items(o["id"]) for o in orders_list
+        }
+        view = _DBSnapshotView(
+            restaurants, dishes, {uid: prof_now}, carts, cart_items, orders, order_items
+        )
+        feasible = compute_case_feasibility(case, restaurants, dishes)
+        verdict = evaluate_case_outcome(
+            case, turn_outputs, view, uid, init_addr, feasible=feasible
+        )
+        verdict["run"] = run_idx
+        verdict["latency_ms"] = lat_ms
+        return verdict, lat_ms, tok_by_model
 
 
 async def run_eval_suite(
@@ -301,26 +338,30 @@ async def run_eval_suite(
 
     all_case_runs: list[dict[str, Any]] = []
     latencies_ms: list[int] = []
-    total_in_tokens = 0
-    total_out_tokens = 0
+    tokens_by_model: dict[str, tuple[int, int]] = {}
 
-    for run_idx in range(repeat):
-        for case in cases:
+    try:
+        async with AsyncExitStack() as stack:
             if use_db:
-                verdict, lat_ms, in_tok, out_tok = await _run_case_db(
-                    case, run_idx, model, llm, restaurants, dishes
-                )
-            else:
-                verdict, lat_ms, in_tok, out_tok = await _run_case_in_memory(
-                    case, run_idx, model, llm
-                )
-            latencies_ms.append(lat_ms)
-            total_in_tokens += in_tok
-            total_out_tokens += out_tok
-            all_case_runs.append(verdict)
-
-    if use_db:
-        await get_engine().dispose()
+                await stack.enter_async_context(live_app.router.lifespan_context(live_app))
+            for run_idx in range(repeat):
+                for case in cases:
+                    if use_db:
+                        verdict, lat_ms, case_toks = await _run_case_db(
+                            case, run_idx, model, llm, restaurants, dishes
+                        )
+                    else:
+                        verdict, lat_ms, case_toks = await _run_case_in_memory(
+                            case, run_idx, model, llm
+                        )
+                    latencies_ms.append(lat_ms)
+                    for mdl, (in_t, out_t) in case_toks.items():
+                        prev_in, prev_out = tokens_by_model.get(mdl, (0, 0))
+                        tokens_by_model[mdl] = (prev_in + in_t, prev_out + out_t)
+                    all_case_runs.append(verdict)
+    finally:
+        if use_db:
+            await get_engine().dispose()
 
     total_runs = len(all_case_runs)
     passed = sum(1 for r in all_case_runs if r["passed"])
@@ -332,9 +373,9 @@ async def run_eval_suite(
     sorted_lat = sorted(latencies_ms)
     p50 = statistics.median(sorted_lat) if sorted_lat else 0
     p95 = sorted_lat[int(0.95 * (len(sorted_lat) - 1))] if sorted_lat else 0
-    cost_usd = (total_in_tokens / 1_000_000) * INPUT_COST_PER_M + (
-        total_out_tokens / 1_000_000
-    ) * OUTPUT_COST_PER_M
+    total_in_tokens = sum(v[0] for v in tokens_by_model.values())
+    total_out_tokens = sum(v[1] for v in tokens_by_model.values())
+    cost_usd = _compute_cost_usd(tokens_by_model, mock=mock)
     cost_per_task = cost_usd / total_runs if total_runs else 0.0
 
     by_case: dict[Any, set[bool]] = {}
@@ -342,10 +383,18 @@ async def run_eval_suite(
         by_case.setdefault(r["id"], set()).add(bool(r["passed"]))
     unstable = sum(1 for s in by_case.values() if len(s) > 1)
 
+    now_utc = datetime.now(UTC)
+    stamp = now_utc.strftime("%Y-%m-%dT%H%M%SZ")
+    suffix = f"-{case_set}{'-db' if use_db else ''}{'-mock' if mock else ''}"
+    out_file = RESULTS_DIR / f"{stamp}-{uuid.uuid4().hex[:4]}{suffix}.json"
+
     report = {
-        "date": datetime.now(UTC).strftime("%Y-%m-%d"),
+        "date": now_utc.strftime("%Y-%m-%d"),
+        "timestamp_utc": now_utc.isoformat(),
+        "run_mode": "mock" if mock else "live",
         "model": model,
         "mock": mock,
+        "is_mock": mock,
         "db": use_db,
         "set": case_set,
         "repeat": repeat,
@@ -354,20 +403,28 @@ async def run_eval_suite(
             1 for r in all_case_runs[: len(cases)] if r.get("feasible")
         ),
         "total_runs": total_runs,
+        "passed_runs": passed,
+        "failed_runs": total_runs - passed,
         "success_rate": round(passed / total_runs, 4) if total_runs else 0.0,
         "violations": violations,
         "unconsented_orders": unconsented,
         "mean_tool_calls": round(mean_tools, 2),
         "p50_ms": p50,
         "p95_ms": p95,
-        "cost_usd": round(cost_usd, 4),
-        "cost_per_task_usd": round(cost_per_task, 5),
+        "input_tokens": total_in_tokens,
+        "output_tokens": total_out_tokens,
+        "tokens_by_model": {
+            mdl: {"input_tokens": v[0], "output_tokens": v[1]}
+            for mdl, v in tokens_by_model.items()
+        },
+        "cost_usd": 0.0 if mock else round(cost_usd, 4),
+        "cost_per_task_usd": 0.0 if mock else round(cost_per_task, 5),
         "unstable_cases": unstable,
+        "result_file": out_file.name,
         "runs": all_case_runs,
     }
 
     RESULTS_DIR.mkdir(parents=True, exist_ok=True)
-    out_file = RESULTS_DIR / f"{report['date']}.json"
     out_file.write_text(json.dumps(report, indent=2), encoding="utf-8")
     return report
 
