@@ -118,7 +118,11 @@ export function ConnectScreen() {
           )}
 
           <div className="mt-6">
-            <h2 className="text-sm font-bold text-ink">Claude Desktop config</h2>
+            <h2 className="text-sm font-bold text-ink">Claude Desktop / MCP Inspector config</h2>
+            <p className="mt-1 text-xs text-muted">
+              Note: If the frontend and API are hosted on separate domains, point{" "}
+              <code className="font-mono">/mcp</code> to your public backend API URL.
+            </p>
             <pre className="mt-2 overflow-x-auto rounded-lg border border-border bg-surface p-3 font-mono text-xs text-ink">
               {claudeConfig}
             </pre>

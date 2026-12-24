@@ -50,11 +50,26 @@ def load_data(data_dir: Path) -> tuple[list[dict], list[dict]]:
     return restaurants, dishes
 
 
-async def seed(data_dir: Path) -> None:
+async def seed(data_dir: Path, force: bool = False) -> None:
     restaurants, dishes = load_data(data_dir)
     engine = get_engine()
 
     async with engine.begin() as conn:
+        if not force:
+            counts = (
+                await conn.execute(
+                    text(
+                        "select (select count(*) from app.restaurants), "
+                        "(select count(*) from app.dishes)"
+                    )
+                )
+            ).one()
+            if int(counts[0]) == len(restaurants) and int(counts[1]) == len(dishes):
+                await engine.dispose()
+                print(
+                    f"Already seeded ({counts[0]} restaurants, {counts[1]} dishes); skipping."
+                )
+                return
         await conn.execute(
             text(
                 """
@@ -109,10 +124,12 @@ async def seed(data_dir: Path) -> None:
 
 
 if __name__ == "__main__":
-    if len(sys.argv) > 1:
-        target = Path(sys.argv[1])
+    args = [a for a in sys.argv[1:] if a != "--force"]
+    force_flag = "--force" in sys.argv[1:]
+    if args:
+        target = Path(args[0])
     elif (API_ROOT.parent.parent / "data").exists():
         target = API_ROOT.parent.parent / "data"
     else:
         target = API_ROOT.parent.parent / "twiggy_genie_v1"
-    asyncio.run(seed(target))
+    asyncio.run(seed(target, force=force_flag))

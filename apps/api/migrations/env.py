@@ -7,6 +7,7 @@ from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import async_engine_from_config
 
 from app.core.config import get_settings
+from app.core.db import normalize_asyncpg_url
 
 config = context.config
 if config.config_file_name is not None:
@@ -26,8 +27,7 @@ def do_run_migrations(connection: Connection) -> None:
 
 
 async def run_async_migrations() -> None:
-    url = get_settings().database_url
-    connect_args = {"statement_cache_size": 0} if ":6543/" in url else {}
+    url, connect_args = normalize_asyncpg_url(get_settings().database_url)
     connectable = async_engine_from_config(
         {"sqlalchemy.url": url},
         prefix="sqlalchemy.",

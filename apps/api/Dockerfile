@@ -16,4 +16,4 @@ ENV DEMO_MODE=false
 ENV ENVIRONMENT=production
 EXPOSE 8000
 
-CMD ["sh", "-c", "uv run alembic upgrade head && uv run python scripts/seed.py && uv run uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000}"]
+CMD ["sh", "-c", "export MCP_URL=${MCP_URL:-http://127.0.0.1:${PORT:-8000}/mcp} && uv run alembic upgrade head && uv run python scripts/seed.py && uv run uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000} --proxy-headers --forwarded-allow-ips=*"]

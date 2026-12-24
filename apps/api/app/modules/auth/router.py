@@ -67,7 +67,13 @@ async def logout(
     auth: AuthService = Depends(get_auth_service),
 ) -> dict[str, bool]:
     await auth.logout(request.cookies.get(SESSION_COOKIE_NAME))
-    response.delete_cookie(SESSION_COOKIE_NAME, path="/")
+    response.delete_cookie(
+        SESSION_COOKIE_NAME,
+        path="/",
+        httponly=True,
+        secure=get_settings().cookie_secure,
+        samesite="lax",
+    )
     return {"ok": True}
 
 

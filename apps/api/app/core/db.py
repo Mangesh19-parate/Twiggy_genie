@@ -1,6 +1,7 @@
 from collections.abc import AsyncIterator
 from functools import lru_cache
 from typing import Any
+from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
@@ -12,13 +13,36 @@ from sqlalchemy.ext.asyncio import (
 from app.core.config import get_settings
 
 
-@lru_cache
-def get_engine() -> AsyncEngine:
-    url = get_settings().database_url
+def normalize_asyncpg_url(raw_url: str) -> tuple[str, dict[str, Any]]:
+    """Normalize Render/Neon/Supabase PostgreSQL URLs for asyncpg."""
+    url = raw_url.strip()
+    if url.startswith("postgres://"):
+        url = "postgresql+asyncpg://" + url[len("postgres://") :]
+    elif url.startswith("postgresql://"):
+        url = "postgresql+asyncpg://" + url[len("postgresql://") :]
+
     connect_args: dict[str, Any] = {}
+    parsed = urlparse(url)
+    params = parse_qsl(parsed.query, keep_blank_values=True)
+    kept: list[tuple[str, str]] = []
+    for k, v in params:
+        if k.lower() == "sslmode":
+            if v.lower() in {"require", "verify-ca", "verify-full"}:
+                connect_args["ssl"] = "require"
+            continue
+        kept.append((k, v))
+    if len(kept) != len(params):
+        url = urlunparse(parsed._replace(query=urlencode(kept)))
+
     if ":6543/" in url:
         # Supabase transaction pooler does not support asyncpg prepared statements.
         connect_args["statement_cache_size"] = 0
+    return url, connect_args
+
+
+@lru_cache
+def get_engine() -> AsyncEngine:
+    url, connect_args = normalize_asyncpg_url(get_settings().database_url)
     return create_async_engine(url, pool_pre_ping=True, connect_args=connect_args)
 
 

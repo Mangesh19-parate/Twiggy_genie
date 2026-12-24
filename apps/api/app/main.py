@@ -1,5 +1,7 @@
+import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from urllib.parse import urlparse
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -60,20 +62,31 @@ def create_app(token_resolver: TokenResolver | None = None) -> FastAPI:
     app.include_router(orders_router)
     app.include_router(agent_router)
 
-    if settings.demo_mode and token_resolver is None:
+    if settings.demo_mode:
         if settings.environment.lower() == "production" or (
-            settings.database_url
+            token_resolver is None
+            and settings.database_url
             != "postgresql+asyncpg://postgres:postgres@localhost:5432/postgres"
         ):
             raise RuntimeError("DEMO_MODE cannot be enabled in production.")
-        demo_store = configure_demo_app(app)
+        if token_resolver is None:
+            demo_store = configure_demo_app(app)
 
-        async def _demo_resolver(raw: str):
-            return await demo_resolve_token(demo_store, raw)
+            async def _demo_resolver(raw: str):
+                return await demo_resolve_token(demo_store, raw)
 
-        token_resolver = _demo_resolver
+            token_resolver = _demo_resolver
 
-    allowed_hosts = list(dict.fromkeys(settings.hosts_list() + ["testserver"]))
+    internal_hosts: list[str] = []
+    mcp_netloc = urlparse(settings.effective_mcp_url()).netloc
+    if mcp_netloc:
+        internal_hosts.append(mcp_netloc)
+    env_port = (os.environ.get("PORT") or "").strip()
+    if env_port.isdigit():
+        internal_hosts.extend([f"127.0.0.1:{env_port}", f"localhost:{env_port}"])
+    allowed_hosts = list(
+        dict.fromkeys(settings.hosts_list() + internal_hosts + ["testserver"])
+    )
     mcp_app = mcp.streamable_http_app(
         stateless_http=True,
         transport_security=TransportSecuritySettings(
