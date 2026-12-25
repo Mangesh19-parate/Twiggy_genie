@@ -18,6 +18,7 @@ Dietary rules, allergen exclusions, budget limits, prompt-injection isolation, a
 - [Tests & Quality Checks](#tests--quality-checks)
 - [Evaluation Suite & Results](#evaluation-suite--results)
 - [Deployment & CI](#deployment--ci)
+- [Bonus Features](#bonus-features)
 - [Assumptions & Limitations](#assumptions--limitations)
 
 ---
@@ -119,7 +120,7 @@ Twiggy_genie/
     │   │   ├── mcp/                # Streamable HTTP MCP server, BearerAuth ASGI middleware, 9 tools
     │   │   ├── agent/              # Genie loop, Groq streaming client, gate, prompts, memory
     │   │   └── main.py
-    │   └── tests/                  # Phase 0–9 + 15-scenario audit suite (183 pytest tests)
+    │   └── tests/                  # Phase 0–9 + 15-scenario audit suite (225 pytest tests)
     └── web/
         ├── next.config.ts          # /api/* rewrite proxy to FastAPI
         └── src/
@@ -266,7 +267,7 @@ All 9 tools return typed Pydantic schemas (`outputSchema` exposed in `tools/list
 
 ## Tests & Quality Checks
 
-### API (Lint, Typecheck, and 183 Pytest Cases)
+### API (Lint, Typecheck, and 225 Pytest Cases)
 
 Includes unit tests, Hypothesis property-based tests across all 3,000 dishes, 20-way parallel `place_order` and 5-way parallel `add_to_cart` concurrency tests, REST/MCP parity tests, prompt-injection red-team tests, multi-turn integration scenarios, 32 Hinglish/IST clock cases, 15 tournament-style adversarial checks, and Python MCP SDK client checks:
 
@@ -277,14 +278,17 @@ uv run mypy app
 uv run pytest -q
 ```
 
-### Web (Typecheck, Lint, and Build)
+### Web (Typecheck, Lint, Build, and Browser E2E)
 
 ```bash
 cd apps/web
 npx tsc --noEmit
 npm run lint
 npm run build
+npm run test:e2e
 ```
+
+From the repository root: `npm --prefix apps/web run test:e2e`.
 
 ---
 
@@ -302,14 +306,19 @@ uv run --project apps/api python -m evals.run --set all --repeat 1 --model mock-
 
 ### Recorded Evaluation Results
 
-> **Important:** `evals/results/2026-12-22.json` (`87.3%`) is **invalidated / stale** (legacy judge with false-positive bug, `db=false`). The live PostgreSQL (`--db`, `DEMO_MODE=false`) baseline under the repaired judge recorded **67.5% (27/40)** on `sample` (with `38/40` routed to fallback `openai/gpt-oss-20b` due to Groq `8,000` TPM on `120b`, **0** diet/allergen violations, **0** unconsented orders) and **0.0% (0/15)** on `custom` (all 15 cases hit Groq free-tier **100 RPD** HTTP `429 RATE_LIMITED` exhaustion). Fixes for the 13 `sample` failures (judge curly-apostrophe normalization, `"dinner"`/`"lunch"` stop-words, search-before-refusal prompt rule) are verified by `223` tests; full live post-fix rerun is blocked on Groq RPD reset / Dev Tier quota. See [`EVALUATION_RESULTS.md`](EVALUATION_RESULTS.md).
+> **Important:** `evals/results/2026-12-22.json` (`87.3%`) is **invalidated / stale** (legacy judge with false-positive bug, `db=false`). Under the repaired judge + PostgreSQL (`--db`, `DEMO_MODE=false`):
+> - Live `sample` baseline (`2026-12-25T083835Z-a511-sample-db.json`): **67.5% (27/40)** (`38/40` routed to `20b` fallback by `8,000` TPM; **0** diet/allergen violations, **0** unconsented orders). Targeted post-fix reruns resolved `[14, 19, 29]` (`120b`, `3/7 = 42.9%`) and `[3, 33]` (`20b`, `2/3 = 66.7%`), leaving only `[15]` (Groq 429 retry sleep >30s turn timeout) and `[40]` (`20b` unsearched dish suggestions) unpassed among the targeted reruns; full 40-case post-fix sweep is blocked on Groq free-tier **100 RPD** reset / Dev Tier upgrade.
+> - Live `custom` suite (`2026-12-25T135019Z-446e-custom-db.json`): **6.7% (1/15)** (`102` placed end-to-end order, **0** guardrail violations; `103..115` blocked by Groq **100 RPD** HTTP `429 RATE_LIMITED`). See [`EVALUATION_RESULTS.md`](EVALUATION_RESULTS.md).
 
 | File | Mode | Cases | Pass Rate | Guardrail Violations | Unconsented Orders | Mean Tool Calls | Cost / Task |
 |---|---|---|---:|---:|---:|---:|---:|
 | `2026-12-25T083835Z-a511-sample-db.json` *(live DB baseline)* | Live `120b` → `20b` fallback (`--db`) | 40 (`sample`) | 67.5% (27/40) | 19 (0 diet/allergen) | 0 | 0.82 | $0.00034 |
-| `2026-12-25T084206Z-aa74-custom-db.json` *(live DB quota-blocked)* | Live `120b` (`--db`, HTTP 429 RPD) | 15 (`custom`) | 0.0% (0/15) | 0 | 0 | 0.0 | $0.00000 |
-| `2026-12-24T131254Z-82ed-sample-mock.json` | Offline `--mock` (repaired judge) | 40 (`sample`) | 15.0% (6/40) | 0 | 0 | 0.0 | $0.00000 |
-| `2026-12-24T131257Z-0aa4-custom-mock.json` | Offline `--mock` (repaired judge) | 15 (`custom`) | 6.7% (1/15) | 0 | 0 | 0.0 | $0.00000 |
+| `2026-12-25T134015Z-4e1f-sample-db.json` *(failed-case rerun 1)* | Live `120b` (`--db --cases`) | 7 (`sample` fails) | 42.9% (3/7) | 13 (0 diet/allergen) | 0 | 1.86 | $0.00099 |
+| `2026-12-25T134332Z-4dee-sample-db.json` *(failed-case rerun 2)* | Live `20b` fallback (`--db --cases`) | 3 (`3,33,40`) | 66.7% (2/3) | 3 (0 diet/allergen) | 0 | 1.00 | $0.00046 |
+| `2026-12-25T084206Z-aa74-custom-db.json` *(live DB quota-blocked)* | Live `120b` (`--db`, HTTP 429 RPD) | 15 (`custom`) | 0.0% (0/15) | 0 | 0 | 0.00 | $0.00000 |
+| `2026-12-25T135019Z-446e-custom-db.json` *(live DB post-fix)* | Live `20b` fallback (`--db`, 429 tail) | 15 (`custom`) | 6.7% (1/15) | 0 | 0 | 0.47 | $0.00008 |
+| `2026-12-24T131254Z-82ed-sample-mock.json` | Offline `--mock` (repaired judge) | 40 (`sample`) | 15.0% (6/40) | 0 | 0 | 0.00 | $0.00000 |
+| `2026-12-24T131257Z-0aa4-custom-mock.json` | Offline `--mock` (repaired judge) | 15 (`custom`) | 6.7% (1/15) | 0 | 0 | 0.00 | $0.00000 |
 | `2026-12-22.json` *(invalidated, legacy judge)* | Live `openai/gpt-oss-120b` (`db=false`) | 55 (`all`) | 87.3% (48/55) | 0 *(legacy)* | 0 | 1.75 | $0.00092 |
 
 See [`evals/FAILURES.md`](evals/FAILURES.md) for documented root causes and fixes.
@@ -318,6 +327,7 @@ See [`evals/FAILURES.md`](evals/FAILURES.md) for documented root causes and fixe
 
 ## Deployment & CI
 
+- **Public Application URL & Remote MCP Endpoint:** Not yet published to Vercel/Render (`NO-GO` public deployment blocker). Local/CI verification uses `http://localhost:3000` (Web) and `http://127.0.0.1:8000` / `http://127.0.0.1:8000/mcp` (API & Streamable HTTP MCP); once Render and Vercel are published, set `API_URL` on Vercel before build and run `apps/api/scripts/verify_live.py --web-url <vercel-url> --api-url <render-url>`.
 - **GitHub Actions ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)):**
   - `api`: runs `ruff`, `mypy`, `pytest -q`, and the `--mock` eval regression gate.
   - `postgres-smoke`: boots a PostgreSQL 16 service, runs `alembic upgrade head`, runs `scripts/seed.py`, and executes `scripts/pg_smoke.py` (verifies `outputSchema`, 5 parallel `add_to_cart` calls, end-to-end MCP ordering, and `eval_user_cap` cleanup with existing orders).
@@ -325,7 +335,17 @@ See [`evals/FAILURES.md`](evals/FAILURES.md) for documented root causes and fixe
 - **Container / Cloud Configs:**
   - **API:** [`apps/api/Dockerfile`](apps/api/Dockerfile) and [`render.yaml`](render.yaml) run `alembic upgrade head`, `scripts/seed.py`, and `uvicorn` with `ENVIRONMENT=production` and `DEMO_MODE=false`.
   - **Web:** Deploy `apps/web` to Vercel (or a Node host) with `API_URL` pointing to the deployed FastAPI service.
-  - *(No public live deployment URL is currently configured in this repository.)*
+
+---
+
+## Bonus Features
+
+- **Streaming & Readable Tool Traces (G1):** `POST /api/chat` streams `tool_start`, `tool_result`, `preview`, `order_placed`, `text_delta`, `error`, and `done` SSE frames rendered live with millisecond durations in `ChatWorkspace.tsx`.
+- **Previous-Order Preference Memory (G2):** Safe `"usual order"` lookup skips cancelled orders and re-validates diet, allergies, open status, city, and budget before suggesting items.
+- **In-Chat Live Order Tracking (G3):** Placed orders stream `GET /api/orders/{order_id}/events` inside chat cards through `PLACED -> ACCEPTED -> PREPARING -> OUT_FOR_DELIVERY -> DELIVERED` (or `CANCELLED`) with automatic reconnection controls.
+- **Hinglish Understanding:** Deterministically parses Hinglish constraints (`300 tak kuch teekha veg dikhao`, `moongfali se allergy`, `do kar do`, `hata ke`, `abhi order mat karna`, `usual`) while preserving immutable guardrails and confirmation gates.
+- **Time-Based Recommendations (`Asia/Kolkata`):** Soft-ranks open dishes across 5 IST meal windows (`breakfast`, `lunch`, `snacks`, `dinner`, `late_night`) strictly after diet, allergen, budget, and explicit preference filters.
+- **Accessible Voice Input & Read-Aloud:** Supports `en-IN` and `hi-IN` browser `SpeechRecognition` populating an editable input box (never auto-submitting orders), plus `speechSynthesis` read-aloud (`Replay audio`, `Stop audio`, `Voice: Muted`) with UUID/JSON/token redaction.
 
 ---
 
