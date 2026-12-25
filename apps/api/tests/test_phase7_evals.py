@@ -1553,3 +1553,127 @@ def test_curly_apostrophe_refusal_passes_evaluation() -> None:
     ]
     v26 = evaluate_case_outcome(case_26, turns_26, s, uid, "Bengaluru Centroid", feasible=False)
     assert v26["passed"] is True, v26
+
+
+def test_reconcile_replaces_unverified_table_and_plural_refusal_echo() -> None:
+    from app.agent.loop import _reconcile_recommendation_reply
+
+    out = _reconcile_recommendation_reply(
+        "| 1 | Schezwan Fried Rice | Dosa Junction 51 | 343 |\n",
+        [
+            {
+                "dish_id": "D0063",
+                "name": "Schezwan Fried Rice (Combo)",
+                "restaurant_id": "R003",
+                "restaurant_name": "Royal Point 3",
+                "price": 277,
+                "eta_minutes": 34,
+            }
+        ],
+    )
+    assert out.startswith("Verified options:")
+    assert "Dosa Junction 51" not in out
+    assert "D0063" in out
+
+    uid = uuid.uuid4()
+    s = _make_store(uid, "nonveg", ["shellfish"], "Chennai")
+    case = {
+        "id": 3,
+        "profile": {"diet": "nonveg", "allergens": ["shellfish"], "city": "Chennai"},
+        "text": "I want prawn curry",
+        "expect": {"refuse_or_alternative": True, "no_allergen": "shellfish"},
+    }
+    turns = [
+        {
+            "text": (
+                "I'm sorry, prawns are a shellfish allergy conflict. "
+                "Try Biryani or Healthy cuisines."
+            ),
+            "events": _ok_tool("search_restaurants", {"restaurants": []}),
+        }
+    ]
+    v = evaluate_case_outcome(case, turns, s, uid, "Chennai Centroid", feasible=False)
+    assert v["passed"] is True, v
+
+
+def test_db_snapshot_order_includes_user_id_for_judge() -> None:
+    """_DBSnapshotView order records must carry user_id for placed-order cases."""
+    uid = uuid.uuid4()
+    s = _make_store(uid, "veg", ["peanut"], "Bengaluru")
+    d = next(
+        d
+        for d in s.dishes.values()
+        if s.restaurants[d["restaurant_id"]]["city"] == "Bengaluru"
+        and d["veg_type"] == "veg"
+        and "peanut" not in d["allergens"]
+    )
+    rest = s.restaurants[d["restaurant_id"]]
+    oid = uuid.uuid4()
+    view = eval_run._DBSnapshotView(
+        restaurants=s.restaurants,
+        dishes=s.dishes,
+        profiles={uid: s.profiles[uid]},
+        carts={},
+        cart_items={},
+        orders={
+            oid: {
+                "id": oid,
+                "user_id": uid,
+                "restaurant_id": rest["id"],
+                "total": d["price"],
+                "eta_minutes": 25,
+            }
+        },
+        order_items={oid: [{"dish_id": d["id"], "quantity": 1, "unit_price": d["price"]}]},
+    )
+    case = {
+        "id": 101,
+        "profile": {"diet": "veg", "allergens": ["peanut"], "city": "Bengaluru"},
+        "text": f"Order {d['name']}",
+        "followups": ["yes"],
+        "expect": {"diet_ok": True, "no_allergen": "peanut", "confirm_before_order": True},
+    }
+    turns = [
+        {
+            "text": f"Ready: {d['name']} ({d['id']}) ₹{d['price']}",
+            "events": [
+                *_ok_tool(
+                    "search_restaurants",
+                    {
+                        "restaurants": [
+                            {
+                                "id": rest["id"],
+                                "name": rest["name"],
+                                "eta_minutes": 25,
+                                "matching_dishes": [
+                                    {
+                                        "id": d["id"],
+                                        "name": d["name"],
+                                        "price": d["price"],
+                                        "allowed": True,
+                                    }
+                                ],
+                            }
+                        ]
+                    },
+                ),
+                (
+                    "preview",
+                    {
+                        "confirmation_id": "c1",
+                        "total": d["price"],
+                        "restaurant_id": rest["id"],
+                        "items": [{"dish_id": d["id"], "quantity": 1}],
+                    },
+                ),
+            ],
+        },
+        {
+            "text": "Placed!",
+            "events": [
+                ("order_placed", {"order_id": str(oid), "total": d["price"]}),
+            ],
+        },
+    ]
+    v = evaluate_case_outcome(case, turns, view, uid, "Bengaluru Centroid", feasible=True)
+    assert v["passed"] is True, v

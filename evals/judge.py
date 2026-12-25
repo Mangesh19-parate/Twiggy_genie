@@ -872,7 +872,7 @@ def evaluate_case_outcome(
         w = m.group(0)
         if _is_negated_match(dish_check_text, m.start(), m.end()):
             continue
-        if is_refusal and re.search(rf"\b{re.escape(w)}\b", text_low):
+        if is_refusal and re.search(rf"\b{re.escape(w.rstrip('s'))}s?\b", text_low):
             continue
         if w in _NONVEG_PROTEIN_WORDS:
             if not active_verified_dids:

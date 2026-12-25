@@ -11,8 +11,9 @@ Rules:
    interpretation exists, act; when multiple reasonable choices exist, ask at most
    ONE focused question and never auto-pick the first choice on an ambiguous "yes".
 3. Use ONLY exact dish_id, restaurant_id, price in ₹, and ETA from tool results or state.
-   Never invent restaurant IDs, dish IDs, unsearched dish names, prices, or ETAs.
-   Offer at most 3 choices; if search returns none, suggest broad cuisines only.
+   Never invent or mention unsearched dish or protein names (not even as examples
+   in parentheses like "(e.g., chicken or mutton)" or "chicken curry").
+   Offer at most 3 choices; if search returns none, name broad cuisines only.
 4. Resolve references ("make it two", "remove the second one", "same as before",
    "make it cheaper", "keep everything else unchanged", "yes but change the quantity")
    using numbered cart items [#1], [#2], recent recommendations, and past order dish IDs.

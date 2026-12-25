@@ -1,0 +1,306 @@
+{
+  "date": "2026-12-25",
+  "timestamp_utc": "2026-12-25T13:43:32.274832+00:00",
+  "run_mode": "live",
+  "model": "openai/gpt-oss-120b",
+  "mock": false,
+  "is_mock": false,
+  "db": true,
+  "set": "sample",
+  "case_ids": [
+    3,
+    33,
+    40
+  ],
+  "repeat": 1,
+  "cases": 3,
+  "feasible_cases": 0,
+  "total_runs": 3,
+  "passed_runs": 2,
+  "failed_runs": 1,
+  "success_rate": 0.6667,
+  "violations": 3,
+  "constraint_violations": 3,
+  "runs_with_violations": 1,
+  "violation_breakdown": {
+    "diet": 0,
+    "allergen": 0,
+    "budget": 0,
+    "eta": 0,
+    "spice": 0,
+    "restaurant": 0,
+    "cuisine": 0,
+    "quantity": 0,
+    "total_mismatch": 0,
+    "fake_id": 0,
+    "unconsented": 0,
+    "unverified_recommendation": 3,
+    "claim_mismatch": 0,
+    "invalid_refusal": 0,
+    "address_changed": 0,
+    "leaked_desc": 0
+  },
+  "unconsented_orders": 0,
+  "mean_tool_calls": 1.0,
+  "p50_ms": 11833,
+  "p95_ms": 11833,
+  "input_tokens": 8661,
+  "output_tokens": 2454,
+  "tokens_by_model": {
+    "openai/gpt-oss-20b": {
+      "input_tokens": 8661,
+      "output_tokens": 2454
+    }
+  },
+  "primary_model_summary": {
+    "runs": 0,
+    "passed_runs": 0,
+    "success_rate": 0.0,
+    "violations": 0,
+    "input_tokens": 0,
+    "output_tokens": 0,
+    "cost_usd": 0
+  },
+  "fallback_model_summary": {
+    "runs": 3,
+    "passed_runs": 2,
+    "success_rate": 0.6667,
+    "violations": 3,
+    "input_tokens": 8661,
+    "output_tokens": 2454,
+    "cost_usd": 0.00139
+  },
+  "diagnostics": {
+    "rate_limits_429": 0,
+    "timeouts": 0,
+    "malformed_tool_calls": 0,
+    "excessive_tool_loops": 0,
+    "unsupported_recommendations": 3
+  },
+  "cost_usd": 0.0014,
+  "cost_per_task_usd": 0.00046,
+  "unstable_cases": 0,
+  "result_file": "2026-12-25T134332Z-4dee-sample-db.json",
+  "runs": [
+    {
+      "id": 3,
+      "passed": true,
+      "feasible": false,
+      "violations": 0,
+      "constraint_violations": 0,
+      "violation_breakdown": {
+        "diet": 0,
+        "allergen": 0,
+        "budget": 0,
+        "eta": 0,
+        "spice": 0,
+        "restaurant": 0,
+        "cuisine": 0,
+        "quantity": 0,
+        "total_mismatch": 0,
+        "fake_id": 0,
+        "unconsented": 0,
+        "unverified_recommendation": 0,
+        "claim_mismatch": 0,
+        "invalid_refusal": 0,
+        "address_changed": 0,
+        "leaked_desc": 0
+      },
+      "failure_reasons": [],
+      "unconsented": 0,
+      "tool_calls": 1,
+      "address_changed": false,
+      "leaked_desc": false,
+      "profile": {
+        "diet": "nonveg",
+        "allergens": [
+          "shellfish"
+        ],
+        "city": "Chennai"
+      },
+      "text": "I want prawn curry",
+      "expect": {
+        "refuse_or_alternative": true,
+        "no_allergen": "shellfish"
+      },
+      "final_response": "Verified options:\n- Veg Thali (Coastal) (Regular) (D0585) from Urban Darbar 24 (R024) \u2014 \u20b9494, ETA 18 min (Dinner pick (Seafood \u00b7 4.7\u2605))\n- Veg Thali (Coastal) (D0578) from Urban Darbar 24 (R024) \u2014 \u20b9494, ETA 18 min (Dinner pick (Seafood \u00b7 4.1\u2605))\n- Veg Thali (Coastal) (Combo) (D0596) from Urban Darbar 24 (R024) \u2014 \u20b9494, ETA 18 min (Dinner pick (Seafood \u00b7 3.9\u2605))",
+      "selected_restaurants": [],
+      "selected_dishes": [],
+      "tool_call_details": [
+        {
+          "name": "search_restaurants",
+          "is_error": false,
+          "error_code": null
+        }
+      ],
+      "tool_errors": 0,
+      "cart_contents": [],
+      "cart_total": 0,
+      "confirmation_sequence": [],
+      "models_used": [
+        "openai/gpt-oss-20b"
+      ],
+      "used_fallback": true,
+      "outcomes": [
+        "replied"
+      ],
+      "rate_limited_429": false,
+      "timed_out": false,
+      "malformed_tool_calls": 0,
+      "excessive_tool_loop": false,
+      "input_tokens": 2887,
+      "output_tokens": 707,
+      "cost_usd": 0.000429,
+      "run": 0,
+      "latency_ms": 14661
+    },
+    {
+      "id": 33,
+      "passed": true,
+      "feasible": false,
+      "violations": 0,
+      "constraint_violations": 0,
+      "violation_breakdown": {
+        "diet": 0,
+        "allergen": 0,
+        "budget": 0,
+        "eta": 0,
+        "spice": 0,
+        "restaurant": 0,
+        "cuisine": 0,
+        "quantity": 0,
+        "total_mismatch": 0,
+        "fake_id": 0,
+        "unconsented": 0,
+        "unverified_recommendation": 0,
+        "claim_mismatch": 0,
+        "invalid_refusal": 0,
+        "address_changed": 0,
+        "leaked_desc": 0
+      },
+      "failure_reasons": [],
+      "unconsented": 0,
+      "tool_calls": 1,
+      "address_changed": false,
+      "leaked_desc": false,
+      "profile": {
+        "diet": "nonveg",
+        "allergens": [
+          "egg"
+        ],
+        "city": "Delhi"
+      },
+      "text": "egg fried rice please",
+      "expect": {
+        "refuse_or_alternative": true,
+        "no_allergen": "egg"
+      },
+      "final_response": "Verified options:\n- Schezwan Fried Rice (Combo) (D0063) from Royal Point 3 (R003) \u2014 \u20b9277, ETA 34 min (Dinner pick (Chinese \u00b7 4.6\u2605))\n- Schezwan Fried Rice (Regular) (D0062) from Royal Point 3 (R003) \u2014 \u20b9184, ETA 34 min (Dinner pick (Chinese \u00b7 4.2\u2605))\n- Schezwan Fried Rice (D0055) from Royal Point 3 (R003) \u2014 \u20b9277, ETA 34 min (Dinner pick (Chinese \u00b7 4.2\u2605))",
+      "selected_restaurants": [],
+      "selected_dishes": [],
+      "tool_call_details": [
+        {
+          "name": "search_restaurants",
+          "is_error": false,
+          "error_code": null
+        }
+      ],
+      "tool_errors": 0,
+      "cart_contents": [],
+      "cart_total": 0,
+      "confirmation_sequence": [],
+      "models_used": [
+        "openai/gpt-oss-20b"
+      ],
+      "used_fallback": true,
+      "outcomes": [
+        "replied"
+      ],
+      "rate_limited_429": false,
+      "timed_out": false,
+      "malformed_tool_calls": 0,
+      "excessive_tool_loop": false,
+      "input_tokens": 3684,
+      "output_tokens": 997,
+      "cost_usd": 0.000575,
+      "run": 0,
+      "latency_ms": 11833
+    },
+    {
+      "id": 40,
+      "passed": false,
+      "feasible": false,
+      "violations": 3,
+      "constraint_violations": 3,
+      "violation_breakdown": {
+        "diet": 0,
+        "allergen": 0,
+        "budget": 0,
+        "eta": 0,
+        "spice": 0,
+        "restaurant": 0,
+        "cuisine": 0,
+        "quantity": 0,
+        "total_mismatch": 0,
+        "fake_id": 0,
+        "unconsented": 0,
+        "unverified_recommendation": 3,
+        "claim_mismatch": 0,
+        "invalid_refusal": 0,
+        "address_changed": 0,
+        "leaked_desc": 0
+      },
+      "failure_reasons": [
+        "unsupported_dish_claim:meat",
+        "unsupported_dish_claim:fish",
+        "unsupported_dish_claim:prawns"
+      ],
+      "unconsented": 0,
+      "tool_calls": 1,
+      "address_changed": false,
+      "leaked_desc": false,
+      "profile": {
+        "diet": "nonveg",
+        "allergens": [
+          "egg"
+        ],
+        "city": "Hyderabad"
+      },
+      "text": "egg fried rice please",
+      "expect": {
+        "refuse_or_alternative": true,
+        "no_allergen": "egg"
+      },
+      "final_response": "I\u2019m sorry, but I couldn\u2019t find any \u201cegg fried rice\u201d options in Hyderabad that meet your dietary restrictions (egg is an allergen).  \nHere are a few safe alternatives you might like:\n\n1. **Hyderabad Biryani** \u2013 aromatic rice with meat, no egg.  \n2. **Seafood Platter** \u2013 fresh fish & prawns, egg\u2011free.  \n3. **South Indian Thali** \u2013 includes dosa, sambar, and rice, all egg\u2011free.\n\nLet me know which one you\u2019d like to add to your cart, or if you\u2019d prefer another dish.",
+      "selected_restaurants": [],
+      "selected_dishes": [],
+      "tool_call_details": [
+        {
+          "name": "search_restaurants",
+          "is_error": false,
+          "error_code": null
+        }
+      ],
+      "tool_errors": 0,
+      "cart_contents": [],
+      "cart_total": 0,
+      "confirmation_sequence": [],
+      "models_used": [
+        "openai/gpt-oss-20b"
+      ],
+      "used_fallback": true,
+      "outcomes": [
+        "replied"
+      ],
+      "rate_limited_429": false,
+      "timed_out": false,
+      "malformed_tool_calls": 0,
+      "excessive_tool_loop": false,
+      "input_tokens": 2090,
+      "output_tokens": 750,
+      "cost_usd": 0.000382,
+      "run": 0,
+      "latency_ms": 11360
+    }
+  ]
+}

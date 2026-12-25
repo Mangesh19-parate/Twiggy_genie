@@ -433,15 +433,17 @@ def _has_ungrounded_recommendation_claim(text: str, recs: list[dict[str, Any]]) 
 def _reconcile_recommendation_reply(reply_text: str, recs: list[dict[str, Any]]) -> str:
     """Ensure factual recommendation details match structured tool results."""
     rendered = _format_verified_recommendations(recs)
-    if not reply_text or _has_ungrounded_recommendation_claim(reply_text, recs):
-        return f"Verified options:\n{rendered}"
-    if all(
-        str(r["dish_id"]).upper() in reply_text.upper()
-        and f"₹{int(r['price'])}" in reply_text
-        for r in recs[:1]
+    if (
+        not reply_text
+        or _has_ungrounded_recommendation_claim(reply_text, recs)
+        or not all(
+            str(r["dish_id"]).upper() in reply_text.upper()
+            and f"₹{int(r['price'])}" in reply_text
+            for r in recs[:1]
+        )
     ):
-        return reply_text
-    return f"{reply_text}\n{rendered}"
+        return f"Verified options:\n{rendered}"
+    return reply_text
 
 
 class GenieAgent:

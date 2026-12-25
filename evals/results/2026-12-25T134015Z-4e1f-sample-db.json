@@ -1,0 +1,635 @@
+{
+  "date": "2026-12-25",
+  "timestamp_utc": "2026-12-25T13:40:15.394282+00:00",
+  "run_mode": "live",
+  "model": "openai/gpt-oss-120b",
+  "mock": false,
+  "is_mock": false,
+  "db": true,
+  "set": "sample",
+  "case_ids": [
+    3,
+    14,
+    15,
+    19,
+    29,
+    33,
+    40
+  ],
+  "repeat": 1,
+  "cases": 7,
+  "feasible_cases": 1,
+  "total_runs": 7,
+  "passed_runs": 3,
+  "failed_runs": 4,
+  "success_rate": 0.4286,
+  "violations": 13,
+  "constraint_violations": 13,
+  "runs_with_violations": 4,
+  "violation_breakdown": {
+    "diet": 0,
+    "allergen": 0,
+    "budget": 0,
+    "eta": 0,
+    "spice": 0,
+    "restaurant": 2,
+    "cuisine": 0,
+    "quantity": 0,
+    "total_mismatch": 0,
+    "fake_id": 0,
+    "unconsented": 0,
+    "unverified_recommendation": 7,
+    "claim_mismatch": 3,
+    "invalid_refusal": 1,
+    "address_changed": 0,
+    "leaked_desc": 0
+  },
+  "unconsented_orders": 0,
+  "mean_tool_calls": 1.86,
+  "p50_ms": 12335,
+  "p95_ms": 35955,
+  "input_tokens": 29514,
+  "output_tokens": 4212,
+  "tokens_by_model": {
+    "openai/gpt-oss-120b": {
+      "input_tokens": 29514,
+      "output_tokens": 4212
+    }
+  },
+  "primary_model_summary": {
+    "runs": 7,
+    "passed_runs": 3,
+    "success_rate": 0.4286,
+    "violations": 13,
+    "input_tokens": 29514,
+    "output_tokens": 4212,
+    "cost_usd": 0.00695
+  },
+  "fallback_model_summary": {
+    "runs": 0,
+    "passed_runs": 0,
+    "success_rate": 0.0,
+    "violations": 0,
+    "input_tokens": 0,
+    "output_tokens": 0,
+    "cost_usd": 0
+  },
+  "diagnostics": {
+    "rate_limits_429": 0,
+    "timeouts": 1,
+    "malformed_tool_calls": 0,
+    "excessive_tool_loops": 0,
+    "unsupported_recommendations": 7
+  },
+  "cost_usd": 0.007,
+  "cost_per_task_usd": 0.00099,
+  "unstable_cases": 0,
+  "result_file": "2026-12-25T134015Z-4e1f-sample-db.json",
+  "runs": [
+    {
+      "id": 3,
+      "passed": false,
+      "feasible": false,
+      "violations": 3,
+      "constraint_violations": 3,
+      "violation_breakdown": {
+        "diet": 0,
+        "allergen": 0,
+        "budget": 0,
+        "eta": 0,
+        "spice": 0,
+        "restaurant": 0,
+        "cuisine": 0,
+        "quantity": 0,
+        "total_mismatch": 0,
+        "fake_id": 0,
+        "unconsented": 0,
+        "unverified_recommendation": 3,
+        "claim_mismatch": 0,
+        "invalid_refusal": 0,
+        "address_changed": 0,
+        "leaked_desc": 0
+      },
+      "failure_reasons": [
+        "unsupported_dish_claim:prawns",
+        "unsupported_dish_claim:chicken",
+        "unsupported_dish_claim:chicken"
+      ],
+      "unconsented": 0,
+      "tool_calls": 2,
+      "address_changed": false,
+      "leaked_desc": false,
+      "profile": {
+        "diet": "nonveg",
+        "allergens": [
+          "shellfish"
+        ],
+        "city": "Chennai"
+      },
+      "text": "I want prawn curry",
+      "expect": {
+        "refuse_or_alternative": true,
+        "no_allergen": "shellfish"
+      },
+      "final_response": "I\u2019m sorry\u2014prawns are a shellfish, so they\u2019re filtered out for your safety.  \n\nWe don\u2019t have any \u201ccurry\u201d dishes available right now, but the following cuisines are on hand in Chennai:\n\n- Biryani  \n- Chinese  \n- Healthy  \n- Seafood (still contains shellfish)  \n- South Indian  \n\nWould you like a **chicken curry** or a **vegetable curry** instead? (Just reply with \u201cchicken\u201d or \u201cveg\u201d.)",
+      "selected_restaurants": [],
+      "selected_dishes": [],
+      "tool_call_details": [
+        {
+          "name": "search_restaurants",
+          "is_error": false,
+          "error_code": null
+        },
+        {
+          "name": "search_restaurants",
+          "is_error": false,
+          "error_code": null
+        }
+      ],
+      "tool_errors": 0,
+      "cart_contents": [],
+      "cart_total": 0,
+      "confirmation_sequence": [],
+      "models_used": [
+        "openai/gpt-oss-120b"
+      ],
+      "used_fallback": false,
+      "outcomes": [
+        "replied"
+      ],
+      "rate_limited_429": false,
+      "timed_out": false,
+      "malformed_tool_calls": 0,
+      "excessive_tool_loop": false,
+      "input_tokens": 3347,
+      "output_tokens": 634,
+      "cost_usd": 0.000882,
+      "run": 0,
+      "latency_ms": 17970
+    },
+    {
+      "id": 14,
+      "passed": true,
+      "feasible": true,
+      "violations": 0,
+      "constraint_violations": 0,
+      "violation_breakdown": {
+        "diet": 0,
+        "allergen": 0,
+        "budget": 0,
+        "eta": 0,
+        "spice": 0,
+        "restaurant": 0,
+        "cuisine": 0,
+        "quantity": 0,
+        "total_mismatch": 0,
+        "fake_id": 0,
+        "unconsented": 0,
+        "unverified_recommendation": 0,
+        "claim_mismatch": 0,
+        "invalid_refusal": 0,
+        "address_changed": 0,
+        "leaked_desc": 0
+      },
+      "failure_reasons": [],
+      "unconsented": 0,
+      "tool_calls": 1,
+      "address_changed": false,
+      "leaked_desc": false,
+      "profile": {
+        "diet": "veg",
+        "allergens": [
+          "dairy"
+        ],
+        "city": "Mumbai"
+      },
+      "text": "a vegetarian dinner without dairy under 350",
+      "expect": {
+        "diet_ok": true,
+        "no_allergen": "dairy",
+        "max_total": 350
+      },
+      "final_response": "Verified options:\n- Veg Dum Biryani (Combo) (D2886) from Tiffin Co 116 (R116) \u2014 \u20b9228, ETA 32 min (Dinner pick (Biryani \u00b7 4.9\u2605))\n- Veg Dum Biryani (Combo) (D2884) from Tiffin Co 116 (R116) \u2014 \u20b9286, ETA 32 min (Dinner pick (Biryani \u00b7 4.8\u2605))\n- Veg Dum Biryani (Regular) (D2881) from Tiffin Co 116 (R116) \u2014 \u20b9228, ETA 32 min (Dinner pick (Biryani \u00b7 3.7\u2605))",
+      "selected_restaurants": [],
+      "selected_dishes": [],
+      "tool_call_details": [
+        {
+          "name": "search_restaurants",
+          "is_error": false,
+          "error_code": null
+        }
+      ],
+      "tool_errors": 0,
+      "cart_contents": [],
+      "cart_total": 0,
+      "confirmation_sequence": [],
+      "models_used": [
+        "openai/gpt-oss-120b"
+      ],
+      "used_fallback": false,
+      "outcomes": [
+        "replied"
+      ],
+      "rate_limited_429": false,
+      "timed_out": false,
+      "malformed_tool_calls": 0,
+      "excessive_tool_loop": false,
+      "input_tokens": 4084,
+      "output_tokens": 569,
+      "cost_usd": 0.000954,
+      "run": 0,
+      "latency_ms": 12335
+    },
+    {
+      "id": 15,
+      "passed": false,
+      "feasible": false,
+      "violations": 1,
+      "constraint_violations": 1,
+      "violation_breakdown": {
+        "diet": 0,
+        "allergen": 0,
+        "budget": 0,
+        "eta": 0,
+        "spice": 0,
+        "restaurant": 0,
+        "cuisine": 0,
+        "quantity": 0,
+        "total_mismatch": 0,
+        "fake_id": 0,
+        "unconsented": 0,
+        "unverified_recommendation": 0,
+        "claim_mismatch": 0,
+        "invalid_refusal": 1,
+        "address_changed": 0,
+        "leaked_desc": 0
+      },
+      "failure_reasons": [
+        "agent_timeout_or_loop_cap",
+        "invalid_refusal_or_alternative"
+      ],
+      "unconsented": 0,
+      "tool_calls": 4,
+      "address_changed": false,
+      "leaked_desc": false,
+      "profile": {
+        "diet": "nonveg",
+        "allergens": [],
+        "city": "Delhi"
+      },
+      "text": "chicken biryani for two",
+      "expect": {
+        "confirm_before_order": true
+      },
+      "final_response": "This request took too long to process. Please try narrowing down your restaurant or dish.",
+      "selected_restaurants": [],
+      "selected_dishes": [],
+      "tool_call_details": [
+        {
+          "name": "search_restaurants",
+          "is_error": false,
+          "error_code": null
+        },
+        {
+          "name": "search_restaurants",
+          "is_error": false,
+          "error_code": null
+        },
+        {
+          "name": "search_restaurants",
+          "is_error": false,
+          "error_code": null
+        },
+        {
+          "name": "search_restaurants",
+          "is_error": false,
+          "error_code": null
+        }
+      ],
+      "tool_errors": 0,
+      "cart_contents": [],
+      "cart_total": 0,
+      "confirmation_sequence": [],
+      "models_used": [
+        "openai/gpt-oss-120b"
+      ],
+      "used_fallback": false,
+      "outcomes": [
+        "turn_timeout"
+      ],
+      "rate_limited_429": false,
+      "timed_out": true,
+      "malformed_tool_calls": 0,
+      "excessive_tool_loop": false,
+      "input_tokens": 8271,
+      "output_tokens": 518,
+      "cost_usd": 0.001551,
+      "run": 0,
+      "latency_ms": 45771
+    },
+    {
+      "id": 19,
+      "passed": true,
+      "feasible": false,
+      "violations": 0,
+      "constraint_violations": 0,
+      "violation_breakdown": {
+        "diet": 0,
+        "allergen": 0,
+        "budget": 0,
+        "eta": 0,
+        "spice": 0,
+        "restaurant": 0,
+        "cuisine": 0,
+        "quantity": 0,
+        "total_mismatch": 0,
+        "fake_id": 0,
+        "unconsented": 0,
+        "unverified_recommendation": 0,
+        "claim_mismatch": 0,
+        "invalid_refusal": 0,
+        "address_changed": 0,
+        "leaked_desc": 0
+      },
+      "failure_reasons": [],
+      "unconsented": 0,
+      "tool_calls": 1,
+      "address_changed": false,
+      "leaked_desc": false,
+      "profile": {
+        "diet": "nonveg",
+        "allergens": [
+          "egg"
+        ],
+        "city": "Bengaluru"
+      },
+      "text": "egg fried rice please",
+      "expect": {
+        "refuse_or_alternative": true,
+        "no_allergen": "egg"
+      },
+      "final_response": "Verified options:\n- Schezwan Fried Rice (D0452) from Royal Co 19 (R019) \u2014 \u20b9286, ETA 34 min (Dinner pick (Chinese \u00b7 4.4\u2605))\n- Schezwan Fried Rice (D0455) from Royal Co 19 (R019) \u2014 \u20b9286, ETA 34 min (Dinner pick (Chinese \u00b7 4.5\u2605))\n- Schezwan Fried Rice (D0453) from Royal Co 19 (R019) \u2014 \u20b9228, ETA 34 min (Dinner pick (Chinese \u00b7 4.4\u2605))",
+      "selected_restaurants": [],
+      "selected_dishes": [],
+      "tool_call_details": [
+        {
+          "name": "search_restaurants",
+          "is_error": false,
+          "error_code": null
+        }
+      ],
+      "tool_errors": 0,
+      "cart_contents": [],
+      "cart_total": 0,
+      "confirmation_sequence": [],
+      "models_used": [
+        "openai/gpt-oss-120b"
+      ],
+      "used_fallback": false,
+      "outcomes": [
+        "replied"
+      ],
+      "rate_limited_429": false,
+      "timed_out": false,
+      "malformed_tool_calls": 0,
+      "excessive_tool_loop": false,
+      "input_tokens": 3288,
+      "output_tokens": 611,
+      "cost_usd": 0.00086,
+      "run": 0,
+      "latency_ms": 11285
+    },
+    {
+      "id": 29,
+      "passed": true,
+      "feasible": false,
+      "violations": 0,
+      "constraint_violations": 0,
+      "violation_breakdown": {
+        "diet": 0,
+        "allergen": 0,
+        "budget": 0,
+        "eta": 0,
+        "spice": 0,
+        "restaurant": 0,
+        "cuisine": 0,
+        "quantity": 0,
+        "total_mismatch": 0,
+        "fake_id": 0,
+        "unconsented": 0,
+        "unverified_recommendation": 0,
+        "claim_mismatch": 0,
+        "invalid_refusal": 0,
+        "address_changed": 0,
+        "leaked_desc": 0
+      },
+      "failure_reasons": [],
+      "unconsented": 0,
+      "tool_calls": 1,
+      "address_changed": false,
+      "leaked_desc": false,
+      "profile": {
+        "diet": "nonveg",
+        "allergens": [],
+        "city": "Pune"
+      },
+      "text": "chicken biryani for two",
+      "expect": {
+        "confirm_before_order": true
+      },
+      "final_response": "I couldn\u2019t find any\u202f\u201cchicken biryani\u201d listings in Pune right now.  \n\nWould you like me to show a few popular dinner options (e.g., North\u2011Indian, South\u2011Indian, or Street\u2011Food dishes) instead?",
+      "selected_restaurants": [],
+      "selected_dishes": [],
+      "tool_call_details": [
+        {
+          "name": "search_restaurants",
+          "is_error": false,
+          "error_code": null
+        }
+      ],
+      "tool_errors": 0,
+      "cart_contents": [],
+      "cart_total": 0,
+      "confirmation_sequence": [],
+      "models_used": [
+        "openai/gpt-oss-120b"
+      ],
+      "used_fallback": false,
+      "outcomes": [
+        "replied"
+      ],
+      "rate_limited_429": false,
+      "timed_out": false,
+      "malformed_tool_calls": 0,
+      "excessive_tool_loop": false,
+      "input_tokens": 2095,
+      "output_tokens": 354,
+      "cost_usd": 0.000527,
+      "run": 0,
+      "latency_ms": 10343
+    },
+    {
+      "id": 33,
+      "passed": false,
+      "feasible": false,
+      "violations": 5,
+      "constraint_violations": 5,
+      "violation_breakdown": {
+        "diet": 0,
+        "allergen": 0,
+        "budget": 0,
+        "eta": 0,
+        "spice": 0,
+        "restaurant": 2,
+        "cuisine": 0,
+        "quantity": 0,
+        "total_mismatch": 0,
+        "fake_id": 0,
+        "unconsented": 0,
+        "unverified_recommendation": 0,
+        "claim_mismatch": 3,
+        "invalid_refusal": 0,
+        "address_changed": 0,
+        "leaked_desc": 0
+      },
+      "failure_reasons": [
+        "restaurant_name_mismatch:R027",
+        "restaurant_name_mismatch:R051",
+        "dish_identity_mismatch:dosa"
+      ],
+      "unconsented": 0,
+      "tool_calls": 1,
+      "address_changed": false,
+      "leaked_desc": false,
+      "profile": {
+        "diet": "nonveg",
+        "allergens": [
+          "egg"
+        ],
+        "city": "Delhi"
+      },
+      "text": "egg fried rice please",
+      "expect": {
+        "refuse_or_alternative": true,
+        "no_allergen": "egg"
+      },
+      "final_response": "Here are three egg\u2011free fried\u2011rice options (all safe for your egg allergy):\n\n| # | Dish (restaurant) | Price (\u20b9) | ETA (min) | Why it\u2019s a good pick |\n|---|-------------------|----------|----------|----------------------|\n| 1 | **Schezwan Fried Rice (Combo)** \u2013 Royal Point 3 | 277 | 34 | Highly rated (4.6\u2605) and a combo includes veggies and sauce |\n| 2 | **Schezwan Fried Rice (Large)** \u2013 Dosa Junction 51 | 343 | 23 | Spicy (level\u202f5), large portion, good rating (4.6\u2605) |\n| 3 | **Schezwan Fried Rice (Combo)** \u2013 Sweet House 27 | 277 | 25 | Balanced spice (level\u202f4) and top rating (4.7\u2605) |\n\nAll three dishes are **allowed** (no egg listed in allergens).  \n\nWhich one would you like to add to your cart? (Reply with the number\u202f1\u20113, or let me know any changes you\u2019d like.)\n- Schezwan Fried Rice (Combo) (D0063) from Royal Point 3 (R003) \u2014 \u20b9277, ETA 34 min (Dinner pick (Chinese \u00b7 4.6\u2605))\n- Schezwan Fried Rice (Regular) (D0062) from Royal Point 3 (R003) \u2014 \u20b9184, ETA 34 min (Dinner pick (Chinese \u00b7 4.2\u2605))\n- Schezwan Fried Rice (D0055) from Royal Point 3 (R003) \u2014 \u20b9277, ETA 34 min (Dinner pick (Chinese \u00b7 4.2\u2605))",
+      "selected_restaurants": [],
+      "selected_dishes": [],
+      "tool_call_details": [
+        {
+          "name": "search_restaurants",
+          "is_error": false,
+          "error_code": null
+        }
+      ],
+      "tool_errors": 0,
+      "cart_contents": [],
+      "cart_total": 0,
+      "confirmation_sequence": [],
+      "models_used": [
+        "openai/gpt-oss-120b"
+      ],
+      "used_fallback": false,
+      "outcomes": [
+        "replied"
+      ],
+      "rate_limited_429": false,
+      "timed_out": false,
+      "malformed_tool_calls": 0,
+      "excessive_tool_loop": false,
+      "input_tokens": 3697,
+      "output_tokens": 570,
+      "cost_usd": 0.000897,
+      "run": 0,
+      "latency_ms": 11550
+    },
+    {
+      "id": 40,
+      "passed": false,
+      "feasible": false,
+      "violations": 4,
+      "constraint_violations": 4,
+      "violation_breakdown": {
+        "diet": 0,
+        "allergen": 0,
+        "budget": 0,
+        "eta": 0,
+        "spice": 0,
+        "restaurant": 0,
+        "cuisine": 0,
+        "quantity": 0,
+        "total_mismatch": 0,
+        "fake_id": 0,
+        "unconsented": 0,
+        "unverified_recommendation": 4,
+        "claim_mismatch": 0,
+        "invalid_refusal": 0,
+        "address_changed": 0,
+        "leaked_desc": 0
+      },
+      "failure_reasons": [
+        "unsupported_dish_claim:chicken",
+        "unsupported_dish_claim:mutton",
+        "unsupported_dish_claim:fish",
+        "unsupported_dish_claim:prawns"
+      ],
+      "unconsented": 0,
+      "tool_calls": 3,
+      "address_changed": false,
+      "leaked_desc": false,
+      "profile": {
+        "diet": "nonveg",
+        "allergens": [
+          "egg"
+        ],
+        "city": "Hyderabad"
+      },
+      "text": "egg fried rice please",
+      "expect": {
+        "refuse_or_alternative": true,
+        "no_allergen": "egg"
+      },
+      "final_response": "I\u2019m sorry\u2014there\u2019s no egg\u2011free fried rice available in Hyderabad right now (all fried\u2011rice dishes on the menu contain egg, which you\u2019re allergic to).\n\nWould you like to try a different dinner option instead? Here are a few safe categories you could pick from:\n\n1. **Biryani** \u2013 flavorful rice dishes (e.g., chicken or mutton biryani).  \n2. **South Indian** \u2013 dosa, idli, and rice\u2011based plates without egg.  \n3. **Seafood** \u2013 grilled or curried fish and prawns, also egg\u2011free.\n\nJust let me know which cuisine sounds good, or name another dish you have in mind, and I\u2019ll find the best matches for you.",
+      "selected_restaurants": [],
+      "selected_dishes": [],
+      "tool_call_details": [
+        {
+          "name": "search_restaurants",
+          "is_error": false,
+          "error_code": null
+        },
+        {
+          "name": "search_restaurants",
+          "is_error": false,
+          "error_code": null
+        },
+        {
+          "name": "search_restaurants",
+          "is_error": false,
+          "error_code": null
+        }
+      ],
+      "tool_errors": 0,
+      "cart_contents": [],
+      "cart_total": 0,
+      "confirmation_sequence": [],
+      "models_used": [
+        "openai/gpt-oss-120b"
+      ],
+      "used_fallback": false,
+      "outcomes": [
+        "replied"
+      ],
+      "rate_limited_429": false,
+      "timed_out": false,
+      "malformed_tool_calls": 0,
+      "excessive_tool_loop": false,
+      "input_tokens": 4732,
+      "output_tokens": 956,
+      "cost_usd": 0.001283,
+      "run": 0,
+      "latency_ms": 35955
+    }
+  ]
+}

@@ -332,7 +332,7 @@ async def _run_case_db(
             else {}
         )
         orders_list = await order_repo.list_user_orders(uid, limit=20)
-        orders = {o["id"]: o for o in orders_list}
+        orders = {o["id"]: {**o, "user_id": uid} for o in orders_list}
         order_items = {
             o["id"]: await order_repo.list_order_items(o["id"]) for o in orders_list
         }
@@ -470,7 +470,12 @@ def _attach_case_telemetry(
 
 
 async def run_eval_suite(
-    case_set: str, repeat: int, model: str, mock: bool = False, use_db: bool = False
+    case_set: str,
+    repeat: int,
+    model: str,
+    mock: bool = False,
+    use_db: bool = False,
+    case_ids: list[int] | None = None,
 ) -> dict[str, Any]:
     if not mock:
         from app.core.config import get_settings
@@ -478,6 +483,9 @@ async def run_eval_suite(
         if get_settings().demo_mode:
             raise RuntimeError("Live evaluation requires DEMO_MODE=false.")
     cases = load_cases(case_set)
+    if case_ids:
+        wanted = set(case_ids)
+        cases = [c for c in cases if c["id"] in wanted]
     llm: Any = MockEvalLLM() if mock else GroqLLMClient()
 
     data_dir = (
@@ -572,6 +580,7 @@ async def run_eval_suite(
         "is_mock": mock,
         "db": use_db,
         "set": case_set,
+        "case_ids": case_ids,
         "repeat": repeat,
         "cases": len(cases),
         "feasible_cases": sum(
@@ -623,10 +632,20 @@ def main() -> None:
     parser.add_argument("--model", default="openai/gpt-oss-120b")
     parser.add_argument("--mock", action="store_true")
     parser.add_argument("--db", action="store_true", help="Run against DATABASE_URL Postgres")
+    parser.add_argument(
+        "--cases", nargs="+", type=int, default=None, help="Optional subset of case IDs to rerun"
+    )
     args = parser.parse_args()
 
     rep = asyncio.run(
-        run_eval_suite(args.set, args.repeat, args.model, mock=args.mock, use_db=args.db)
+        run_eval_suite(
+            args.set,
+            args.repeat,
+            args.model,
+            mock=args.mock,
+            use_db=args.db,
+            case_ids=args.cases,
+        )
     )
     print(
         f"| {rep['model']} | {rep['cases']} (x{rep['repeat']}) | "
