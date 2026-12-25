@@ -6,111 +6,18 @@
  */
 
 import assert from "node:assert/strict";
-import { execSync, spawn } from "node:child_process";
-import fs from "node:fs";
-import net from "node:net";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
-
-function getFreePort() {
-  return new Promise((resolve, reject) => {
-    const srv = net.createServer();
-    srv.unref();
-    srv.on("error", reject);
-    srv.listen(0, "127.0.0.1", () => {
-      const addr = srv.address();
-      const port = typeof addr === "object" && addr ? addr.port : 0;
-      srv.close((err) => (err ? reject(err) : resolve(port)));
-    });
-  });
-}
-
-function findCachedChromium() {
-  if (process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH) {
-    return process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH;
-  }
-  const base = process.env.LOCALAPPDATA
-    ? path.join(process.env.LOCALAPPDATA, "ms-playwright")
-    : null;
-  if (!base || !fs.existsSync(base)) return undefined;
-  const dirs = fs
-    .readdirSync(base)
-    .filter((d) => d.startsWith("chromium-"))
-    .sort()
-    .reverse();
-  for (const d of dirs) {
-    const exe = path.join(base, d, "chrome-win64", "chrome.exe");
-    if (fs.existsSync(exe)) return exe;
-  }
-  return undefined;
-}
-
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const WEB_DIR = path.resolve(__dirname, "..");
-const ROOT_DIR = path.resolve(WEB_DIR, "..", "..");
-const API_DIR = path.join(ROOT_DIR, "apps", "api");
-const PYTHON_EXE = path.join(API_DIR, ".venv", "Scripts", "python.exe");
-
-async function waitForUrl(url, timeoutMs = 30000) {
-  const start = Date.now();
-  while (Date.now() - start < timeoutMs) {
-    try {
-      const res = await fetch(url);
-      if (res.ok || res.status < 500) return;
-    } catch {
-      // retry
-    }
-    await new Promise((r) => setTimeout(r, 300));
-  }
-  throw new Error(`Timed out waiting for ${url}`);
-}
+import { findCachedChromium, startE2EStack, stopProcessTree } from "./helpers.mjs";
 
 async function run() {
-  const API_PORT = 8000;
-  const WEB_PORT = await getFreePort();
-  const API_BASE = `http://127.0.0.1:${API_PORT}`;
-  const WEB_BASE = `http://localhost:${WEB_PORT}`;
+  const { WEB_BASE, apiProc, webProc } = await startE2EStack({ simStageSeconds: 3 });
 
-  const apiProc = spawn(
-    PYTHON_EXE,
-    ["-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", String(API_PORT)],
-    {
-      cwd: API_DIR,
-      env: {
-        ...process.env,
-        ENVIRONMENT: "development",
-        DEMO_MODE: "true",
-        GROQ_API_KEY: "",
-        SIM_STAGE_SECONDS: "3",
-        MCP_URL: `${API_BASE}/mcp`,
-        ALLOWED_HOSTS: `127.0.0.1:${API_PORT},localhost:${API_PORT},localhost:${WEB_PORT}`,
-        ALLOWED_ORIGINS: WEB_BASE,
-        DATABASE_URL: "postgresql+asyncpg://postgres:postgres@localhost:5432/postgres",
-      },
-      stdio: ["ignore", "pipe", "pipe"],
-    }
-  );
-
-  const webProc = spawn(
-    process.platform === "win32" ? "cmd.exe" : "npm",
-    process.platform === "win32"
-      ? ["/c", "npx", "next", "start", "-p", String(WEB_PORT)]
-      : ["exec", "next", "start", "-p", String(WEB_PORT)],
-    {
-      cwd: WEB_DIR,
-      env: { ...process.env, API_URL: API_BASE },
-      stdio: ["ignore", "pipe", "pipe"],
-    }
-  );
-
-  const executablePath = findCachedChromium();
-  const browser = await chromium.launch({ headless: true, executablePath });
+  const browser = await chromium.launch({
+    headless: true,
+    executablePath: findCachedChromium(),
+  });
 
   try {
-    await waitForUrl(`${API_BASE}/health`);
-    await waitForUrl(`${WEB_BASE}/signup`);
-
     // --- User A: G1 (readable tool traces + durations + incremental SSE), G2, G3 (live chat tracking) ---
     const ctxA = await browser.newContext({ viewport: { width: 1280, height: 800 } });
     const pageA = await ctxA.newPage();
@@ -258,18 +165,8 @@ async function run() {
     process.exitCode = 1;
   } finally {
     await browser.close();
-    for (const p of [apiProc, webProc]) {
-      if (!p.pid) continue;
-      try {
-        if (process.platform === "win32") {
-          execSync(`taskkill /F /T /PID ${p.pid}`, { stdio: "ignore" });
-        } else if (!p.killed) {
-          p.kill();
-        }
-      } catch {
-        // already exited
-      }
-    }
+    stopProcessTree(apiProc);
+    stopProcessTree(webProc);
   }
 }
 

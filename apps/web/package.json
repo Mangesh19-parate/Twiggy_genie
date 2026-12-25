@@ -6,7 +6,8 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint"
+    "lint": "eslint",
+    "test:e2e": "node tests/run_e2e.mjs"
   },
   "dependencies": {
     "next": "16.5.3",
@@ -20,6 +21,7 @@
     "@types/react-dom": "^19",
     "eslint": "^10",
     "eslint-config-next": "16.5.3",
+    "playwright": "^1.66.1",
     "tailwindcss": "4.3.3",
     "typescript": "^5"
   }

@@ -94,13 +94,13 @@ export function OrdersScreen() {
                 className="rounded-xl border border-border bg-panel p-5"
               >
                 <div className="flex flex-wrap items-start justify-between gap-2">
-                  <div>
-                    <h2 className="text-base font-bold text-ink">
+                  <div className="min-w-0 flex-1">
+                    <h2 className="break-words text-base font-bold text-ink">
                       {order.restaurant_name ?? order.restaurant_id}
                     </h2>
-                    <p className="font-mono text-xs text-muted">{order.order_id}</p>
+                    <p className="break-all font-mono text-xs text-muted">{order.order_id}</p>
                   </div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex shrink-0 items-center gap-2">
                     <span className="rounded-full bg-leaf/10 px-3 py-1 text-xs font-bold text-leaf">
                       {order.status}
                     </span>

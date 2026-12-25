@@ -89,17 +89,17 @@ export function OrderTicket({
         </span>
       </div>
 
-      <p className="mt-2 font-sans text-sm font-semibold text-ink">
+      <p className="mt-2 break-words font-sans text-sm font-semibold text-ink">
         {preview.restaurant_name}
       </p>
 
       <ul className="mt-2 space-y-1 border-b border-dashed border-border pb-2">
         {preview.items.map((it) => (
           <li key={it.dish_id} className="flex justify-between gap-2">
-            <span>
+            <span className="min-w-0 break-words">
               {it.quantity} × {it.name}
             </span>
-            <span className="tabular-nums">₹{it.unit_price * it.quantity}</span>
+            <span className="shrink-0 tabular-nums">₹{it.unit_price * it.quantity}</span>
           </li>
         ))}
       </ul>

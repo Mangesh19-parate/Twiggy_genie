@@ -32,16 +32,16 @@ function vegLabel(vegType: "veg" | "egg" | "nonveg") {
 
 export function CartPanel({ cart, busyDishId, onUpdateQty }: CartPanelProps) {
   return (
-    <div className="flex h-full flex-col rounded-xl border border-border bg-panel p-4">
-      <div className="flex items-center justify-between border-b border-border pb-3">
-        <div>
+    <div className="flex h-full min-h-0 flex-col rounded-xl border border-border bg-panel p-4">
+      <div className="flex items-center justify-between gap-2 border-b border-border pb-3">
+        <div className="min-w-0 flex-1">
           <h2 className="text-base font-bold text-ink">Cart</h2>
-          <p className="text-xs text-muted">
+          <p className="truncate text-xs text-muted">
             {cart.restaurant_name ?? "No restaurant selected"}
           </p>
         </div>
         {cart.eta_minutes !== null && (
-          <span className="rounded-full bg-surface px-2.5 py-1 text-xs font-medium text-ink tabular-nums">
+          <span className="shrink-0 rounded-full bg-surface px-2.5 py-1 text-xs font-medium text-ink tabular-nums">
             ETA {cart.eta_minutes} min
           </span>
         )}
@@ -81,7 +81,7 @@ export function CartPanel({ cart, busyDishId, onUpdateQty }: CartPanelProps) {
                       aria-label={`Decrease ${item.name}`}
                       disabled={disabled}
                       onClick={() => onUpdateQty(item.dish_id, item.quantity - 1)}
-                      className="h-7 w-7 rounded border border-border text-sm font-medium text-ink hover:bg-surface disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-leaf"
+                      className="h-9 w-9 sm:h-7 sm:w-7 rounded border border-border text-sm font-medium text-ink hover:bg-surface disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-leaf"
                     >
                       −
                     </button>
@@ -93,7 +93,7 @@ export function CartPanel({ cart, busyDishId, onUpdateQty }: CartPanelProps) {
                       aria-label={`Increase ${item.name}`}
                       disabled={disabled}
                       onClick={() => onUpdateQty(item.dish_id, item.quantity + 1)}
-                      className="h-7 w-7 rounded border border-border text-sm font-medium text-ink hover:bg-surface disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-leaf"
+                      className="h-9 w-9 sm:h-7 sm:w-7 rounded border border-border text-sm font-medium text-ink hover:bg-surface disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-leaf"
                     >
                       +
                     </button>

@@ -641,7 +641,7 @@ export function ChatWorkspace() {
   return (
     <div className="flex min-h-screen flex-col">
       <Nav />
-      <div className="mx-auto grid w-full max-w-6xl flex-1 grid-cols-1 gap-4 px-4 py-4 pb-20 lg:grid-cols-[1fr_340px] lg:pb-4">
+      <div className="mx-auto grid w-full max-w-6xl flex-1 grid-cols-1 gap-4 px-4 py-4 pb-24 lg:grid-cols-[1fr_340px] lg:pb-4">
         <section className="flex min-h-[70vh] min-w-0 flex-col rounded-xl border border-border bg-panel">
           <div className="flex flex-wrap items-center gap-2 border-b border-border px-4 py-3">
             {profile ? (
@@ -1037,18 +1037,20 @@ export function ChatWorkspace() {
           aria-label="Cart"
           className="fixed inset-0 z-50 flex items-end bg-black/50 lg:hidden"
         >
-          <div className="max-h-[80vh] w-full rounded-t-2xl bg-panel p-4">
-            <div className="mb-2 flex justify-end">
+          <div className="flex max-h-[80vh] w-full flex-col overflow-hidden rounded-t-2xl bg-panel p-4">
+            <div className="mb-2 flex shrink-0 justify-end">
               <button
                 type="button"
                 aria-label="Close cart"
                 onClick={() => setMobileCartOpen(false)}
-                className="rounded px-2 py-1 text-sm text-muted hover:text-ink focus:outline-none focus:ring-2 focus:ring-leaf"
+                className="min-h-9 rounded px-3 py-1.5 text-sm text-muted hover:text-ink focus:outline-none focus:ring-2 focus:ring-leaf"
               >
                 Close
               </button>
             </div>
-            <CartPanel cart={cart} busyDishId={busyDishId} onUpdateQty={handleUpdateQty} />
+            <div className="min-h-0 flex-1 overflow-y-auto">
+              <CartPanel cart={cart} busyDishId={busyDishId} onUpdateQty={handleUpdateQty} />
+            </div>
           </div>
         </div>
       )}
