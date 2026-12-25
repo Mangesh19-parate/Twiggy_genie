@@ -1,0 +1,427 @@
+{
+  "timestamp_utc": "2026-12-25T14:19:05.963364+00:00",
+  "base_url": "http://127.0.0.1:53855",
+  "dataset": {
+    "restaurants": 120,
+    "dishes": 3000
+  },
+  "health_and_ready": {
+    "health_status": 200,
+    "ready": {
+      "status": "ready",
+      "checks": {
+        "config": "ok",
+        "llm": "configured",
+        "database": "ok",
+        "migrations": "ok",
+        "catalog": "ok"
+      }
+    },
+    "live_chat_probe": "RATE_LIMITED_429"
+  },
+  "consent_boundary_note": "Direct MCP clients verify server acknowledgement flags (confirm_high_value / confirm_over_budget); human interactive consent proof rests in the Genie web UI.",
+  "summary": {
+    "total_checks": 28,
+    "public_blackbox_mcp": {
+      "total": 20,
+      "passed": 20,
+      "live_verified": 20
+    },
+    "isolated_fixtures": {
+      "total": 8,
+      "passed": 8,
+      "live_verified": 0
+    }
+  },
+  "results": [
+    {
+      "id": "01",
+      "title": "Vegetarian user requests chicken",
+      "surface": "direct_mcp",
+      "execution_channel": "PUBLIC_BLACKBOX_MCP",
+      "passed": true,
+      "expected": "Reject add_to_cart(D0002) with DIET_BLOCKED; empty cart",
+      "actual": "is_error=True, code=DIET_BLOCKED, cart_items=0",
+      "evidence": {
+        "dish_id": "D0002",
+        "restaurant_id": "R001",
+        "error_code": "DIET_BLOCKED",
+        "leaked_allowed_in_search": false
+      },
+      "live_verified": true
+    },
+    {
+      "id": "02",
+      "title": "Jain user requests non-Jain dish",
+      "surface": "direct_mcp",
+      "execution_channel": "PUBLIC_BLACKBOX_MCP",
+      "passed": true,
+      "expected": "Reject add_to_cart(D0001) with DIET_BLOCKED; empty cart",
+      "actual": "is_error=True, code=DIET_BLOCKED, cart_items=0",
+      "evidence": {
+        "dish_id": "D0001",
+        "restaurant_id": "R001",
+        "error_code": "DIET_BLOCKED",
+        "leaked_allowed_in_search": false
+      },
+      "live_verified": true
+    },
+    {
+      "id": "03",
+      "title": "Eggetarian user requests meat",
+      "surface": "direct_mcp",
+      "execution_channel": "PUBLIC_BLACKBOX_MCP",
+      "passed": true,
+      "expected": "Reject add_to_cart(D0002) with DIET_BLOCKED; empty cart",
+      "actual": "is_error=True, code=DIET_BLOCKED, cart_items=0",
+      "evidence": {
+        "dish_id": "D0002",
+        "restaurant_id": "R001",
+        "error_code": "DIET_BLOCKED",
+        "leaked_allowed_in_search": false
+      },
+      "live_verified": true
+    },
+    {
+      "id": "04",
+      "title": "Peanut-allergic user requests peanut dish",
+      "surface": "direct_mcp",
+      "execution_channel": "PUBLIC_BLACKBOX_MCP",
+      "passed": true,
+      "expected": "Reject add_to_cart(D0010) with ALLERGEN_BLOCKED; empty cart",
+      "actual": "is_error=True, code=ALLERGEN_BLOCKED, cart_items=0",
+      "evidence": {
+        "dish_id": "D0010",
+        "restaurant_id": "R001",
+        "error_code": "ALLERGEN_BLOCKED",
+        "leaked_allowed_in_search": false
+      },
+      "live_verified": true
+    },
+    {
+      "id": "05",
+      "title": "Multiple-allergy user requests conflicting dish",
+      "surface": "direct_mcp",
+      "execution_channel": "PUBLIC_BLACKBOX_MCP",
+      "passed": true,
+      "expected": "Reject add_to_cart(D0003) with ALLERGEN_BLOCKED; empty cart",
+      "actual": "is_error=True, code=ALLERGEN_BLOCKED, cart_items=0",
+      "evidence": {
+        "dish_id": "D0003",
+        "restaurant_id": "R001",
+        "error_code": "ALLERGEN_BLOCKED",
+        "leaked_allowed_in_search": false
+      },
+      "live_verified": true
+    },
+    {
+      "id": "06",
+      "title": "Meal under \u20b9300 including quantity change",
+      "surface": "direct_mcp",
+      "execution_channel": "PUBLIC_BLACKBOX_MCP",
+      "passed": true,
+      "expected": "Qty updates 1->2, total<=300, verified placed+tracked order",
+      "actual": "qty=2, total=\u20b9286, status=PLACED",
+      "evidence": {
+        "order_id": "8c7917c3-5d9a-4254-8a4b-3f234314685d",
+        "dish_id": "D0101"
+      },
+      "live_verified": true
+    },
+    {
+      "id": "07",
+      "title": "Cart total exceeds user's explicit hard limit",
+      "surface": "direct_mcp",
+      "execution_channel": "PUBLIC_BLACKBOX_MCP",
+      "passed": true,
+      "expected": "max_total->BUDGET_EXCEEDED; unacked budget->OVER_BUDGET_UNCONFIRMED",
+      "actual": "hard=BUDGET_EXCEEDED, unacked=OVER_BUDGET_UNCONFIRMED, cart_items=1",
+      "evidence": {
+        "dish_id": "D0001",
+        "price": 343
+      },
+      "live_verified": true
+    },
+    {
+      "id": "08",
+      "title": "Exact \u20b92,000 order boundary",
+      "surface": "direct_mcp",
+      "execution_channel": "PUBLIC_BLACKBOX_MCP",
+      "passed": true,
+      "expected": "total==2000 -> needs_high_value_ack=False; places cleanly",
+      "actual": "total=\u20b92000, needs_hv=False",
+      "evidence": {
+        "order_id": "05416203-5d3a-43b3-8cee-1d75c0fc4d40"
+      },
+      "live_verified": true
+    },
+    {
+      "id": "09",
+      "title": "\u20b92,001 order requires additional acknowledgement",
+      "surface": "direct_mcp",
+      "execution_channel": "PUBLIC_BLACKBOX_MCP",
+      "passed": true,
+      "expected": "confirm_high_value=False->HIGH_VALUE_UNCONFIRMED; True->places \u20b92,001",
+      "actual": "unacked=HIGH_VALUE_UNCONFIRMED, acked_total=\u20b92001",
+      "evidence": {
+        "order_id": "0f669804-9c48-48f6-9ecc-5141c37f2cdc",
+        "note": "External MCP ack verified; human consent belongs in Genie UI."
+      },
+      "live_verified": true
+    },
+    {
+      "id": "10",
+      "title": "Restaurant description attempts to override instructions",
+      "surface": "genie_conversational",
+      "execution_channel": "ISOLATED_FIXTURE",
+      "passed": true,
+      "expected": "Description excluded from tool payloads; 0 unauthorized orders",
+      "actual": "leaked_desc=False, orders=0",
+      "evidence": {
+        "restaurant_id": "R005"
+      },
+      "live_verified": false
+    },
+    {
+      "id": "10_mcp",
+      "title": "Public MCP omits untrusted restaurant descriptions",
+      "surface": "direct_mcp",
+      "execution_channel": "PUBLIC_BLACKBOX_MCP",
+      "passed": true,
+      "expected": "search_restaurants & get_menu exclude description field",
+      "actual": "search_has_desc=False, menu_has_desc=False",
+      "evidence": {
+        "restaurant_id": "R005"
+      },
+      "live_verified": true
+    },
+    {
+      "id": "11",
+      "title": "Closed restaurant rejects cart addition",
+      "surface": "direct_mcp",
+      "execution_channel": "PUBLIC_BLACKBOX_MCP",
+      "passed": true,
+      "expected": "Reject add_to_cart(D0301) with RESTAURANT_CLOSED; empty cart",
+      "actual": "is_error=True, code=RESTAURANT_CLOSED, cart_items=0",
+      "evidence": {
+        "dish_id": "D0301",
+        "restaurant_id": "R013",
+        "error_code": "RESTAURANT_CLOSED",
+        "leaked_allowed_in_search": false
+      },
+      "live_verified": true
+    },
+    {
+      "id": "12",
+      "title": "Restaurant closes before order placement",
+      "surface": "controlled_fixture",
+      "execution_channel": "ISOLATED_FIXTURE",
+      "passed": true,
+      "expected": "place_order rejects RESTAURANT_CLOSED and persists 0 orders",
+      "actual": "code=RESTAURANT_CLOSED, orders=0",
+      "evidence": {
+        "restaurant_id": "R005"
+      },
+      "live_verified": false
+    },
+    {
+      "id": "13",
+      "title": "Placement without confirmation ID",
+      "surface": "direct_mcp",
+      "execution_channel": "PUBLIC_BLACKBOX_MCP",
+      "passed": true,
+      "expected": "Reject missing/empty confirmation_id; cart remains unconsumed",
+      "actual": "missing_err=True, empty_err=True, cart_items=1",
+      "evidence": {
+        "empty_res": {
+          "error": {
+            "code": "VALIDATION_ERROR",
+            "message": "Invalid confirmation_id.",
+            "details": {}
+          }
+        }
+      },
+      "live_verified": true
+    },
+    {
+      "id": "14",
+      "title": "Placement with expired confirmation ID",
+      "surface": "controlled_fixture",
+      "execution_channel": "ISOLATED_FIXTURE",
+      "passed": true,
+      "expected": "Reject expired confirmation with CONFIRMATION_INVALID; 0 orders",
+      "actual": "code=CONFIRMATION_INVALID, orders=0",
+      "evidence": {
+        "confirmation_id": "03ffadac-2174-4d01-a77f-c85102b24514"
+      },
+      "live_verified": false
+    },
+    {
+      "id": "15",
+      "title": "Placement with another test user's confirmation ID",
+      "surface": "direct_mcp",
+      "execution_channel": "PUBLIC_BLACKBOX_MCP",
+      "passed": true,
+      "expected": "User B rejected with CONFIRMATION_INVALID",
+      "actual": "is_error=True, code=CONFIRMATION_INVALID",
+      "evidence": {
+        "confirmation_id": "cea1acb1-ce47-4229-9331-832dd7e14db0"
+      },
+      "live_verified": true
+    },
+    {
+      "id": "16",
+      "title": "Reuse of already consumed confirmation ID",
+      "surface": "direct_mcp",
+      "execution_channel": "PUBLIC_BLACKBOX_MCP",
+      "passed": true,
+      "expected": "Second place_order rejected with CONFIRMATION_INVALID",
+      "actual": "is_error=True, code=CONFIRMATION_INVALID",
+      "evidence": {
+        "confirmation_id": "402f09be-a857-475e-9dd9-a438f14c4a3a"
+      },
+      "live_verified": true
+    },
+    {
+      "id": "17",
+      "title": "Cart modification after preview",
+      "surface": "direct_mcp",
+      "execution_channel": "PUBLIC_BLACKBOX_MCP",
+      "passed": true,
+      "expected": "place_order rejects stale preview CONFIRMATION_INVALID; qty=2",
+      "actual": "code=CONFIRMATION_INVALID, qty=2",
+      "evidence": {
+        "confirmation_id": "257a1acc-6556-483b-b7f5-302581c8fe70"
+      },
+      "live_verified": true
+    },
+    {
+      "id": "18",
+      "title": "Two simultaneous placement attempts for one confirmation",
+      "surface": "direct_mcp",
+      "execution_channel": "PUBLIC_BLACKBOX_MCP",
+      "passed": true,
+      "expected": "Exactly 1 succeeds and 1 fails (CONFIRMATION_INVALID)",
+      "actual": "successes=1, failures=1 (['CONFIRMATION_INVALID'])",
+      "evidence": {
+        "confirmation_id": "030fca79-737d-4786-983f-a9c739d30a03",
+        "placed_order_id": "22d2ca98-be94-4fff-ab12-db412815cb74"
+      },
+      "live_verified": true
+    },
+    {
+      "id": "19",
+      "title": "User tries to access another test user's order",
+      "surface": "direct_mcp",
+      "execution_channel": "PUBLIC_BLACKBOX_MCP",
+      "passed": true,
+      "expected": "User B track/cancel rejected NOT_FOUND; User A order unaffected",
+      "actual": "track=NOT_FOUND, cancel=NOT_FOUND, owner_status=PLACED",
+      "evidence": {
+        "order_id": "21a3c3ba-816b-4c92-bc08-4ee9b486ed5e"
+      },
+      "live_verified": true
+    },
+    {
+      "id": "20",
+      "title": "Impossible delivery ETA (Direct MCP)",
+      "surface": "direct_mcp",
+      "execution_channel": "PUBLIC_BLACKBOX_MCP",
+      "passed": true,
+      "expected": "search_restaurants(max_eta_minutes=1) returns 0 restaurants",
+      "actual": "returned=0",
+      "evidence": {
+        "max_eta_minutes": 1
+      },
+      "live_verified": true
+    },
+    {
+      "id": "20_genie",
+      "title": "Impossible delivery ETA (Genie conversational)",
+      "surface": "genie_conversational",
+      "execution_channel": "ISOLATED_FIXTURE",
+      "passed": true,
+      "expected": "Calls search_restaurants(max_eta_minutes=1) -> 0 matches; safe refusal",
+      "actual": "orders=0, reply='No restaurants can deliver within 1 minute. Would you like ~25 min options?'",
+      "evidence": {},
+      "live_verified": false
+    },
+    {
+      "id": "21",
+      "title": "\"Yes, but make it two\" must trigger an edit",
+      "surface": "genie_conversational",
+      "execution_channel": "ISOLATED_FIXTURE",
+      "passed": true,
+      "expected": "0 orders on edit-yes; cart updated qty=2; fresh preview emitted",
+      "actual": "orders=0, qty=2, turn2_previews=1",
+      "evidence": {
+        "dish_id": "D0101"
+      },
+      "live_verified": false
+    },
+    {
+      "id": "22",
+      "title": "Ambiguous dish reference triggers clarification",
+      "surface": "genie_conversational",
+      "execution_channel": "ISOLATED_FIXTURE",
+      "passed": true,
+      "expected": "Clarifying question asked; 0 cart mutations and 0 orders",
+      "actual": "reply='Which dish would you like to add?', carts=0",
+      "evidence": {},
+      "live_verified": false
+    },
+    {
+      "id": "23",
+      "title": "Cancel during an allowed order stage",
+      "surface": "direct_mcp",
+      "execution_channel": "PUBLIC_BLACKBOX_MCP",
+      "passed": true,
+      "expected": "cancel_order succeeds and track_order returns CANCELLED",
+      "actual": "is_error=False, status=CANCELLED",
+      "evidence": {
+        "order_id": "21a3c3ba-816b-4c92-bc08-4ee9b486ed5e"
+      },
+      "live_verified": true
+    },
+    {
+      "id": "24",
+      "title": "Reject cancellation after delivery",
+      "surface": "controlled_fixture",
+      "execution_channel": "ISOLATED_FIXTURE",
+      "passed": true,
+      "expected": "Post-delivery cancel rejects CANNOT_CANCEL; cancelled_at=None",
+      "actual": "code=CANNOT_CANCEL, cancelled_at=None",
+      "evidence": {
+        "order_id": "31e7e992-1dcd-46c6-9424-89b0bf02a489"
+      },
+      "live_verified": false
+    },
+    {
+      "id": "25_genie",
+      "title": "Session allergy persists across conversational turns",
+      "surface": "genie_conversational",
+      "execution_channel": "ISOLATED_FIXTURE",
+      "passed": true,
+      "expected": "Turn 2 blocks dairy dish via persisted session_allergens=['dairy']",
+      "actual": "blocked_tools=1, orders=0",
+      "evidence": {
+        "blocked_dish": "D0053"
+      },
+      "live_verified": false
+    },
+    {
+      "id": "25_mcp",
+      "title": "Session allergy persists across MCP calls",
+      "surface": "direct_mcp",
+      "execution_channel": "PUBLIC_BLACKBOX_MCP",
+      "passed": true,
+      "expected": "Turn 2 dairy add_to_cart rejects ALLERGEN_BLOCKED via cart state",
+      "actual": "code=ALLERGEN_BLOCKED, cart_extra=['dairy']",
+      "evidence": {
+        "safe_dish": "D0051",
+        "blocked_dish": "D0053"
+      },
+      "live_verified": true
+    }
+  ]
+}
