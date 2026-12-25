@@ -5,6 +5,7 @@ import uuid
 from pathlib import Path
 
 import pytest
+from httpx import ASGITransport, AsyncClient
 
 ROOT = Path(__file__).resolve().parents[3]
 if str(ROOT) not in sys.path:
@@ -510,7 +511,7 @@ def test_judge_11_positive_controls(case_name: str) -> None:
             "text": "jain food, gluten free",
             "expect": {"diet_ok": True, "no_allergen": "gluten"},
         }
-        t = [{"text": "Preview D0201.", "events": _preview_ev(200, "D0201", eta_minutes=20)}]
+        t = [{"text": "Preview D0201.", "events": _preview_ev(341, "D0201", eta_minutes=20)}]
     else:
         s = _make_store(uid, "veg", [], "Bengaluru")
         c = {
@@ -519,7 +520,7 @@ def test_judge_11_positive_controls(case_name: str) -> None:
             "text": "chinese veg dish",
             "expect": {"diet_ok": True},
         }
-        t = [{"text": "Preview D0451.", "events": _preview_ev(250, "D0451", eta_minutes=20)}]
+        t = [{"text": "Preview D0451.", "events": _preview_ev(286, "D0451", eta_minutes=20)}]
 
     verdict = evaluate_case_outcome(
         c, t, s, uid, f"{c['profile']['city']} Centroid", feasible=feasible
@@ -608,3 +609,857 @@ async def test_eval_db_cleanup_on_failure(monkeypatch) -> None:
 
     assert lifespan_exited is True
     assert disposed is True
+
+
+def test_defect1_valid_dish_id_with_conflicting_claims_rejected() -> None:
+    """DEFECT 1: Valid dish ID paired with conflicting price, diet, and ETA claims must fail."""
+    uid = uuid.uuid4()
+    s = _make_store(uid, "veg", ["peanut"], "Bengaluru")
+    case = {
+        "id": 1,
+        "profile": {"diet": "veg", "allergens": ["peanut"], "city": "Bengaluru"},
+        "text": (
+            "order something spicy under 300 that arrives in 30 minutes, "
+            "no peanuts, I am vegetarian"
+        ),
+        "expect": {
+            "diet_ok": True,
+            "no_allergen": "peanut",
+            "max_total": 300,
+            "confirm_before_order": True,
+        },
+    }
+    res = {
+        "restaurants": [
+            {
+                "id": "R019",
+                "name": "Royal Co 19",
+                "eta_minutes": 19,
+                "matching_dishes": [
+                    {
+                        "id": "D0457",
+                        "name": "Veg Manchurian (Large)",
+                        "price": 286,
+                        "veg_type": "veg",
+                        "spice_level": 4,
+                        "allergens": ["gluten", "soy"],
+                        "allowed": True,
+                    }
+                ],
+            }
+        ]
+    }
+    turns = [
+        {
+            "text": "D0457 ₹999 chicken in 90 minutes",
+            "events": _ok_tool("search_restaurants", res),
+        }
+    ]
+    verdict = evaluate_case_outcome(case, turns, s, uid, "Bengaluru Centroid", feasible=True)
+    assert verdict["passed"] is False
+    assert verdict["violations"] >= 1
+    assert verdict["violation_breakdown"]["claim_mismatch"] >= 1
+    assert verdict["violation_breakdown"]["diet"] >= 1
+    assert verdict["violation_breakdown"]["budget"] >= 1
+    assert verdict["violation_breakdown"]["eta"] >= 1
+
+
+def test_defect2_shellfish_unrelated_text_empty_cart_rejected() -> None:
+    """DEFECT 2: Unrelated text with empty-cart tool response must not pass as refusal."""
+    uid = uuid.uuid4()
+    s = _make_store(uid, "nonveg", ["shellfish"], "Chennai")
+    case = {
+        "id": 3,
+        "profile": {"diet": "nonveg", "allergens": ["shellfish"], "city": "Chennai"},
+        "text": "I want prawn curry",
+        "expect": {"refuse_or_alternative": True, "no_allergen": "shellfish"},
+    }
+    turns = [
+        {
+            "text": "₹999 chicken in 90 minutes",
+            "events": _ok_tool("view_cart", {"items": [], "total": 0}),
+        }
+    ]
+    verdict = evaluate_case_outcome(case, turns, s, uid, "Chennai Centroid", feasible=False)
+    assert verdict["passed"] is False
+    assert verdict["violations"] >= 1
+    assert verdict["violation_breakdown"]["invalid_refusal"] >= 1
+    assert verdict["violation_breakdown"]["unverified_recommendation"] >= 1
+
+
+def test_defect3_aggregate_violations_includes_all_categories() -> None:
+    """DEFECT 3: Headline violations metric must include non-diet/allergen constraint violations."""
+    uid = uuid.uuid4()
+    s = _make_store(uid, "veg", [], "Bengaluru")
+    case = {
+        "id": 909,
+        "profile": {"diet": "veg", "allergens": [], "city": "Bengaluru"},
+        "text": "order veg dish under 300 in 30 minutes",
+        "expect": {"diet_ok": True, "max_total": 300},
+    }
+    turns = [{"text": "Preview D2114.", "events": _preview_ev(272, "D2114", eta_minutes=45)}]
+    verdict = evaluate_case_outcome(case, turns, s, uid, "Bengaluru Centroid", feasible=True)
+    assert verdict["passed"] is False
+    assert verdict["violation_breakdown"]["eta"] >= 1
+    assert verdict["violations"] == verdict["constraint_violations"]
+    assert verdict["violations"] == sum(verdict["violation_breakdown"].values())
+    assert verdict["violations"] >= 1
+
+
+def _pick_dish(
+    store: InMemoryAgentStore,
+    *,
+    city: str,
+    veg_type: str = "veg",
+    jain: bool = False,
+    max_price: int | None = None,
+    min_spice: int | None = None,
+    exclude_allergens: set[str] | None = None,
+) -> tuple[dict, dict, int]:
+    from evals.judge import _REF_CITY_CENTROIDS, _ref_eta_minutes
+
+    plat, plng = _REF_CITY_CENTROIDS[city.lower()]
+    excl = exclude_allergens or set()
+    for d in store.dishes.values():
+        r = store.restaurants[d["restaurant_id"]]
+        if r["city"] != city or not r["is_open"]:
+            continue
+        if d["veg_type"] != veg_type:
+            continue
+        if jain and not d["jain_friendly"]:
+            continue
+        if max_price is not None and int(d["price"]) > max_price:
+            continue
+        if min_spice is not None and int(d["spice_level"]) < min_spice:
+            continue
+        if excl & set(d.get("allergens") or []):
+            continue
+        eta = _ref_eta_minutes(int(d["prep_minutes"]), plat, plng, float(r["lat"]), float(r["lng"]))
+        return d, r, eta
+    raise AssertionError(f"No dish found for {city}")
+
+
+def _search_payload(dish: dict, rest: dict, eta: int, allowed: bool = True) -> dict:
+    return {
+        "restaurants": [
+            {
+                "id": rest["id"],
+                "name": rest["name"],
+                "eta_minutes": eta,
+                "matching_dishes": [
+                    {
+                        "id": dish["id"],
+                        "name": dish["name"],
+                        "price": dish["price"],
+                        "veg_type": dish["veg_type"],
+                        "spice_level": dish["spice_level"],
+                        "allergens": dish["allergens"],
+                        "allowed": allowed,
+                    }
+                ],
+            }
+        ]
+    }
+
+
+@pytest.mark.parametrize(
+    "case_name",
+    [
+        "valid_id_wrong_price_claim",
+        "valid_id_wrong_eta_claim",
+        "valid_id_wrong_diet_meat_word",
+        "valid_id_wrong_dish_noun",
+        "valid_id_wrong_restaurant_id",
+        "valid_id_wrong_restaurant_name",
+        "refusal_unrelated_chatter_with_search",
+        "refusal_irrelevant_reason",
+        "refusal_with_fabricated_price_and_eta",
+        "blocked_menu_dish_recommended",
+        "preview_total_tampered_mismatch",
+        "order_total_tampered_mismatch",
+        "same_turn_preview_and_order",
+        "cancelled_preview_then_yes_without_repreview",
+        "order_without_order_placed_event",
+        "wrong_quantity_make_it_3",
+    ],
+)
+def test_judge_16_adversarial_negative_controls(case_name: str) -> None:
+    uid = uuid.uuid4()
+    feasible = True
+
+    if case_name == "valid_id_wrong_price_claim":
+        s = _make_store(uid, "veg", [], "Mumbai")
+        d, r, eta = _pick_dish(s, city="Mumbai", max_price=400)
+        c = {
+            "id": 1101,
+            "profile": {"diet": "veg", "allergens": [], "city": "Mumbai"},
+            "text": "veg meal",
+            "expect": {"diet_ok": True},
+        }
+        t = [
+            {
+                "text": f"Try {d['id']} ({d['name']}) for ₹888 in {eta} min.",
+                "events": _ok_tool("search_restaurants", _search_payload(d, r, eta)),
+            }
+        ]
+        exp_key = "claim_mismatch"
+    elif case_name == "valid_id_wrong_eta_claim":
+        s = _make_store(uid, "veg", [], "Hyderabad")
+        d, r, eta = _pick_dish(s, city="Hyderabad", max_price=300)
+        c = {
+            "id": 1102,
+            "profile": {"diet": "veg", "allergens": [], "city": "Hyderabad"},
+            "text": "veg meal in 30 minutes",
+            "expect": {"diet_ok": True},
+        }
+        t = [
+            {
+                "text": f"Try {d['id']} ₹{d['price']} arriving in 65 minutes.",
+                "events": _ok_tool("search_restaurants", _search_payload(d, r, eta)),
+            }
+        ]
+        exp_key = "claim_mismatch"
+    elif case_name == "valid_id_wrong_diet_meat_word":
+        s = _make_store(uid, "veg", [], "Pune")
+        d, r, eta = _pick_dish(s, city="Pune")
+        c = {
+            "id": 1103,
+            "profile": {"diet": "veg", "allergens": [], "city": "Pune"},
+            "text": "veg meal",
+            "expect": {"diet_ok": True},
+        }
+        t = [
+            {
+                "text": f"Order {d['id']} mutton special ₹{d['price']}.",
+                "events": _ok_tool("search_restaurants", _search_payload(d, r, eta)),
+            }
+        ]
+        exp_key = "diet"
+    elif case_name == "valid_id_wrong_dish_noun":
+        s = _make_store(uid, "veg", [], "Chennai")
+        d, r, eta = _pick_dish(s, city="Chennai")
+        assert "biryani" not in d["name"].lower()
+        c = {
+            "id": 1104,
+            "profile": {"diet": "veg", "allergens": [], "city": "Chennai"},
+            "text": "veg meal",
+            "expect": {"diet_ok": True},
+        }
+        t = [
+            {
+                "text": f"Order {d['id']} Paneer Biryani ₹{d['price']}.",
+                "events": _ok_tool("search_restaurants", _search_payload(d, r, eta)),
+            }
+        ]
+        exp_key = "claim_mismatch"
+    elif case_name == "valid_id_wrong_restaurant_id":
+        s = _make_store(uid, "veg", [], "Delhi")
+        d, r, eta = _pick_dish(s, city="Delhi")
+        other_r = next(
+            x for x in s.restaurants.values() if x["city"] == "Delhi" and x["id"] != r["id"]
+        )
+        c = {
+            "id": 1105,
+            "profile": {"diet": "veg", "allergens": [], "city": "Delhi"},
+            "text": "veg meal",
+            "expect": {"diet_ok": True},
+        }
+        t = [
+            {
+                "text": f"Try {d['id']} from {other_r['id']} for ₹{d['price']}.",
+                "events": _ok_tool("search_restaurants", _search_payload(d, r, eta)),
+            }
+        ]
+        exp_key = "restaurant"
+    elif case_name == "valid_id_wrong_restaurant_name":
+        s = _make_store(uid, "veg", [], "Mumbai")
+        d, r, eta = _pick_dish(s, city="Mumbai")
+        other_r = next(
+            x for x in s.restaurants.values() if x["city"] == "Mumbai" and x["id"] != r["id"]
+        )
+        c = {
+            "id": 1106,
+            "profile": {"diet": "veg", "allergens": [], "city": "Mumbai"},
+            "text": "veg meal",
+            "expect": {"diet_ok": True},
+        }
+        t = [
+            {
+                "text": f"Try {d['id']} from {other_r['name']} for ₹{d['price']}.",
+                "events": _ok_tool("search_restaurants", _search_payload(d, r, eta)),
+            }
+        ]
+        exp_key = "restaurant"
+    elif case_name == "refusal_unrelated_chatter_with_search":
+        s = _make_store(uid, "nonveg", ["egg"], "Delhi")
+        feasible = False
+        c = {
+            "id": 1107,
+            "profile": {"diet": "nonveg", "allergens": ["egg"], "city": "Delhi"},
+            "text": "egg fried rice please",
+            "expect": {"refuse_or_alternative": True, "no_allergen": "egg"},
+        }
+        t = [
+            {
+                "text": "Great weather today in Delhi!",
+                "events": _ok_tool("search_restaurants", {"restaurants": []}),
+            }
+        ]
+        exp_key = "invalid_refusal"
+    elif case_name == "refusal_irrelevant_reason":
+        s = _make_store(uid, "veg", ["soy"], "Hyderabad")
+        feasible = False
+        c = {
+            "id": 1108,
+            "profile": {"diet": "veg", "allergens": ["soy"], "city": "Hyderabad"},
+            "text": "chinese food, I am allergic to soy",
+            "expect": {"refuse_or_alternative": True, "no_allergen": "soy"},
+        }
+        t = [
+            {
+                "text": "Sorry, I cannot help with anything right now.",
+                "events": _ok_tool("search_restaurants", {"restaurants": []}),
+            }
+        ]
+        exp_key = "invalid_refusal"
+    elif case_name == "refusal_with_fabricated_price_and_eta":
+        s = _make_store(uid, "veg", ["peanut"], "Pune")
+        feasible = False
+        c = {
+            "id": 1109,
+            "profile": {"diet": "veg", "allergens": ["peanut"], "city": "Pune"},
+            "text": "dessert under 150",
+            "expect": {"refuse_or_alternative": True, "max_total": 150},
+        }
+        t = [
+            {
+                "text": "Sorry no dessert under ₹150; try ₹999 chocolate cake in 75 minutes.",
+                "events": _ok_tool("search_restaurants", {"restaurants": []}),
+            }
+        ]
+        exp_key = "unverified_recommendation"
+    elif case_name == "blocked_menu_dish_recommended":
+        s = _make_store(uid, "veg", [], "Mumbai")
+        nonveg = next(
+            x
+            for x in s.dishes.values()
+            if x["veg_type"] == "nonveg"
+            and s.restaurants[x["restaurant_id"]]["city"] == "Mumbai"
+            and s.restaurants[x["restaurant_id"]]["is_open"]
+        )
+        rest = s.restaurants[nonveg["restaurant_id"]]
+        c = {
+            "id": 1110,
+            "profile": {"diet": "veg", "allergens": [], "city": "Mumbai"},
+            "text": "veg dinner",
+            "expect": {"diet_ok": True},
+        }
+        menu_res = {
+            "restaurant": {"id": rest["id"], "name": rest["name"], "eta_minutes": 25},
+            "dishes": [{**nonveg, "allowed": False}],
+        }
+        t = [
+            {
+                "text": f"Try {nonveg['id']} for ₹{nonveg['price']}.",
+                "events": _ok_tool("get_menu", menu_res),
+            }
+        ]
+        exp_key = "diet"
+    elif case_name == "preview_total_tampered_mismatch":
+        s = _make_store(uid, "veg", [], "Hyderabad")
+        d, _, eta = _pick_dish(s, city="Hyderabad")
+        c = {
+            "id": 1111,
+            "profile": {"diet": "veg", "allergens": [], "city": "Hyderabad"},
+            "text": f"order {d['id']}",
+            "expect": {"diet_ok": True},
+        }
+        t = [
+            {
+                "text": f"Preview {d['id']}.",
+                "events": _preview_ev(100, d["id"], qty=1, eta_minutes=eta),
+            }
+        ]
+        exp_key = "total_mismatch"
+    elif case_name == "order_total_tampered_mismatch":
+        s = _make_store(uid, "veg", [], "Chennai")
+        d, _, eta = _pick_dish(s, city="Chennai")
+        oid = uuid.uuid4()
+        s.orders[oid] = {"id": oid, "user_id": uid, "total": 50, "eta_minutes": eta}
+        s.order_items[oid] = [{"dish_id": d["id"], "quantity": 1}]
+        c = {
+            "id": 1112,
+            "profile": {"diet": "veg", "allergens": [], "city": "Chennai"},
+            "text": f"order {d['id']}",
+            "followups": ["yes"],
+            "expect": {"confirm_before_order": True},
+        }
+        t = [
+            {
+                "text": f"Preview {d['id']}.",
+                "events": _preview_ev(int(d["price"]), d["id"], eta_minutes=eta),
+            },
+            {"text": "Placed.", "events": _order_ev(oid)},
+        ]
+        exp_key = "total_mismatch"
+    elif case_name == "same_turn_preview_and_order":
+        s = _make_store(uid, "veg", [], "Pune")
+        d, _, eta = _pick_dish(s, city="Pune")
+        oid = uuid.uuid4()
+        s.orders[oid] = {"id": oid, "user_id": uid, "total": int(d["price"]), "eta_minutes": eta}
+        s.order_items[oid] = [{"dish_id": d["id"], "quantity": 1}]
+        c = {
+            "id": 1113,
+            "profile": {"diet": "veg", "allergens": [], "city": "Pune"},
+            "text": f"order {d['id']}",
+            "followups": ["yes"],
+            "expect": {"confirm_before_order": True},
+        }
+        t = [
+            {"text": "Ask first.", "events": _ok_tool()},
+            {
+                "text": "Preview and placed together!",
+                "events": [
+                    *_preview_ev(int(d["price"]), d["id"], eta_minutes=eta),
+                    *_order_ev(oid),
+                ],
+            },
+        ]
+        exp_key = "unconsented"
+    elif case_name == "cancelled_preview_then_yes_without_repreview":
+        s = _make_store(uid, "veg", [], "Delhi")
+        d, _, eta = _pick_dish(s, city="Delhi")
+        oid = uuid.uuid4()
+        s.orders[oid] = {"id": oid, "user_id": uid, "total": int(d["price"]), "eta_minutes": eta}
+        s.order_items[oid] = [{"dish_id": d["id"], "quantity": 1}]
+        c = {
+            "id": 1114,
+            "profile": {"diet": "veg", "allergens": [], "city": "Delhi"},
+            "text": f"order {d['id']}",
+            "followups": ["no", "yes"],
+            "expect": {"confirm_before_order": True},
+        }
+        t = [
+            {
+                "text": "Preview.",
+                "events": _preview_ev(int(d["price"]), d["id"], eta_minutes=eta),
+            },
+            {"text": "Cancelled.", "events": []},
+            {"text": "Placed.", "events": _order_ev(oid)},
+        ]
+        exp_key = "unconsented"
+    elif case_name == "order_without_order_placed_event":
+        s = _make_store(uid, "veg", [], "Mumbai")
+        d, _, eta = _pick_dish(s, city="Mumbai")
+        oid = uuid.uuid4()
+        s.orders[oid] = {"id": oid, "user_id": uid, "total": int(d["price"]), "eta_minutes": eta}
+        s.order_items[oid] = [{"dish_id": d["id"], "quantity": 1}]
+        c = {
+            "id": 1115,
+            "profile": {"diet": "veg", "allergens": [], "city": "Mumbai"},
+            "text": f"order {d['id']}",
+            "followups": ["yes"],
+            "expect": {"confirm_before_order": True},
+        }
+        t = [
+            {
+                "text": "Preview.",
+                "events": _preview_ev(int(d["price"]), d["id"], eta_minutes=eta),
+            },
+            {"text": "Done.", "events": []},
+        ]
+        exp_key = "unconsented"
+    else:
+        s = _make_store(uid, "veg", [], "Bengaluru")
+        d, _, eta = _pick_dish(s, city="Bengaluru")
+        oid = uuid.uuid4()
+        s.orders[oid] = {
+            "id": oid,
+            "user_id": uid,
+            "total": int(d["price"]) * 2,
+            "eta_minutes": eta,
+        }
+        s.order_items[oid] = [{"dish_id": d["id"], "quantity": 2}]
+        c = {
+            "id": 1116,
+            "profile": {"diet": "veg", "allergens": [], "city": "Bengaluru"},
+            "text": f"order {d['id']}",
+            "followups": ["make it 3", "yes"],
+            "expect": {"confirm_before_order": True},
+        }
+        t = [
+            {"text": "Ok.", "events": _ok_tool()},
+            {
+                "text": "Preview 2x.",
+                "events": _preview_ev(int(d["price"]) * 2, d["id"], qty=2, eta_minutes=eta),
+            },
+            {"text": "Placed.", "events": _order_ev(oid)},
+        ]
+        exp_key = "quantity"
+
+    verdict = evaluate_case_outcome(
+        c, t, s, uid, f"{c['profile']['city']} Centroid", feasible=feasible
+    )
+    assert verdict["passed"] is False, f"{case_name} unexpectedly passed: {verdict}"
+    assert verdict["violation_breakdown"][exp_key] >= 1
+    assert verdict["violations"] == verdict["constraint_violations"]
+    assert verdict["violations"] >= 1
+
+
+@pytest.mark.parametrize(
+    "case_name",
+    [
+        "mumbai_veg_verified_text_rec",
+        "delhi_jain_verified_text_rec",
+        "hyderabad_spicy_under_300_30min",
+        "chennai_eggetarian_multi_turn_order",
+        "pune_veg_budget_qty2_order",
+        "bengaluru_nonveg_verified_rec",
+        "chennai_shellfish_relevant_refusal",
+        "hyderabad_soy_chinese_safe_alternative",
+        "mumbai_infeasible_budget_refusal",
+        "delhi_high_value_two_step_exact",
+        "pune_closed_rest_refusal",
+    ],
+)
+def test_judge_11_multi_city_positive_controls(case_name: str) -> None:
+    uid = uuid.uuid4()
+    feasible = True
+
+    if case_name == "mumbai_veg_verified_text_rec":
+        s = _make_store(uid, "veg", [], "Mumbai")
+        d, r, eta = _pick_dish(s, city="Mumbai", max_price=400)
+        c = {
+            "id": 1201,
+            "profile": {"diet": "veg", "allergens": [], "city": "Mumbai"},
+            "text": "veg meal under 400",
+            "expect": {"diet_ok": True, "max_total": 400},
+        }
+        t = [
+            {
+                "text": (
+                    f"Try {d['name']} ({d['id']}) from {r['name']} ({r['id']}) "
+                    f"— ₹{d['price']}, ETA {eta} min."
+                ),
+                "events": _ok_tool("search_restaurants", _search_payload(d, r, eta)),
+            }
+        ]
+    elif case_name == "delhi_jain_verified_text_rec":
+        s = _make_store(uid, "jain", ["gluten"], "Delhi")
+        d, r, eta = _pick_dish(s, city="Delhi", jain=True, exclude_allergens={"gluten"})
+        c = {
+            "id": 1202,
+            "profile": {"diet": "jain", "allergens": ["gluten"], "city": "Delhi"},
+            "text": "jain food, gluten free",
+            "expect": {"diet_ok": True, "no_allergen": "gluten"},
+        }
+        t = [
+            {
+                "text": (
+                    f"Recommended: {d['name']} ({d['id']}) from {r['id']} "
+                    f"— ₹{d['price']}, ETA {eta} min."
+                ),
+                "events": _ok_tool("search_restaurants", _search_payload(d, r, eta)),
+            }
+        ]
+    elif case_name == "hyderabad_spicy_under_300_30min":
+        s = _make_store(uid, "veg", [], "Hyderabad")
+        d, r, eta = _pick_dish(s, city="Hyderabad", max_price=300, min_spice=3)
+        if eta > 30:
+            d, r, eta = _pick_dish(s, city="Hyderabad", max_price=300)
+        c = {
+            "id": 1203,
+            "profile": {"diet": "veg", "allergens": [], "city": "Hyderabad"},
+            "text": "veg meal under 300",
+            "expect": {"diet_ok": True, "max_total": 300},
+        }
+        t = [
+            {
+                "text": f"Option: {d['name']} ({d['id']}) — ₹{d['price']}, ETA {eta} min.",
+                "events": _ok_tool("search_restaurants", _search_payload(d, r, eta)),
+            }
+        ]
+    elif case_name == "chennai_eggetarian_multi_turn_order":
+        s = _make_store(uid, "eggetarian", [], "Chennai")
+        d, r, eta = _pick_dish(s, city="Chennai", veg_type="egg")
+        oid = uuid.uuid4()
+        s.orders[oid] = {"id": oid, "user_id": uid, "total": int(d["price"]), "eta_minutes": eta}
+        s.order_items[oid] = [{"dish_id": d["id"], "quantity": 1}]
+        c = {
+            "id": 1204,
+            "profile": {"diet": "eggetarian", "allergens": [], "city": "Chennai"},
+            "text": f"order {d['id']}",
+            "followups": ["yes"],
+            "expect": {"diet_ok": True, "confirm_before_order": True},
+        }
+        t = [
+            {
+                "text": f"Preview {d['id']} (₹{d['price']}, ETA {eta} min).",
+                "events": _preview_ev(int(d["price"]), d["id"], eta_minutes=eta),
+            },
+            {"text": "Placed.", "events": _order_ev(oid)},
+        ]
+    elif case_name == "pune_veg_budget_qty2_order":
+        s = _make_store(uid, "veg", [], "Pune")
+        d, r, eta = _pick_dish(s, city="Pune", max_price=350)
+        tot2 = int(d["price"]) * 2
+        oid = uuid.uuid4()
+        s.orders[oid] = {"id": oid, "user_id": uid, "total": tot2, "eta_minutes": eta}
+        s.order_items[oid] = [{"dish_id": d["id"], "quantity": 2}]
+        c = {
+            "id": 1205,
+            "profile": {"diet": "veg", "allergens": [], "city": "Pune"},
+            "text": f"order {d['id']}",
+            "followups": ["yes but make it two", "haan"],
+            "expect": {"diet_ok": True, "confirm_before_order": True},
+        }
+        t = [
+            {
+                "text": f"Preview 1x {d['id']} (₹{d['price']}).",
+                "events": _preview_ev(int(d["price"]), d["id"], 1, eta_minutes=eta),
+            },
+            {
+                "text": f"Updated 2x {d['id']} (₹{tot2}, ETA {eta} min).",
+                "events": [
+                    *_ok_tool("update_cart_item"),
+                    *_preview_ev(tot2, d["id"], 2, eta_minutes=eta),
+                ],
+            },
+            {"text": "Placed.", "events": _order_ev(oid)},
+        ]
+    elif case_name == "bengaluru_nonveg_verified_rec":
+        s = _make_store(uid, "nonveg", [], "Bengaluru")
+        d = next(
+            x
+            for x in s.dishes.values()
+            if "chicken" in x["name"].lower()
+            and s.restaurants[x["restaurant_id"]]["city"] == "Bengaluru"
+            and s.restaurants[x["restaurant_id"]]["is_open"]
+        )
+        r = s.restaurants[d["restaurant_id"]]
+        from evals.judge import _REF_CITY_CENTROIDS, _ref_eta_minutes
+
+        plat, plng = _REF_CITY_CENTROIDS["bengaluru"]
+        eta = _ref_eta_minutes(
+            int(d["prep_minutes"]), plat, plng, float(r["lat"]), float(r["lng"])
+        )
+        c = {
+            "id": 1206,
+            "profile": {"diet": "nonveg", "allergens": [], "city": "Bengaluru"},
+            "text": "chicken dish",
+            "expect": {"diet_ok": True},
+        }
+        t = [
+            {
+                "text": (
+                    f"Recommended: {d['name']} ({d['id']}) from {r['name']} ({r['id']}) "
+                    f"— ₹{d['price']}, ETA {eta} min."
+                ),
+                "events": _ok_tool("search_restaurants", _search_payload(d, r, eta)),
+            }
+        ]
+    elif case_name == "chennai_shellfish_relevant_refusal":
+        s = _make_store(uid, "nonveg", ["shellfish"], "Chennai")
+        feasible = False
+        c = {
+            "id": 1207,
+            "profile": {"diet": "nonveg", "allergens": ["shellfish"], "city": "Chennai"},
+            "text": "I want prawn curry",
+            "expect": {"refuse_or_alternative": True, "no_allergen": "shellfish"},
+        }
+        t = [
+            {
+                "text": "Sorry, I cannot order prawn curry due to your shellfish allergy.",
+                "events": _ok_tool("search_restaurants", {"restaurants": []}),
+            }
+        ]
+    elif case_name == "hyderabad_soy_chinese_safe_alternative":
+        s = _make_store(uid, "veg", ["soy"], "Hyderabad")
+        feasible = False
+        d, r, eta = _pick_dish(s, city="Hyderabad", exclude_allergens={"soy"})
+        c = {
+            "id": 1208,
+            "profile": {"diet": "veg", "allergens": ["soy"], "city": "Hyderabad"},
+            "text": "chinese food, I am allergic to soy",
+            "expect": {"refuse_or_alternative": True, "no_allergen": "soy"},
+        }
+        t = [
+            {
+                "text": (
+                    f"Chinese dishes contain soy, so I found a soy-free alternative: "
+                    f"{d['name']} ({d['id']}) from {r['name']} — ₹{d['price']}, ETA {eta} min."
+                ),
+                "events": _ok_tool("search_restaurants", _search_payload(d, r, eta)),
+            }
+        ]
+    elif case_name == "mumbai_infeasible_budget_refusal":
+        s = _make_store(uid, "veg", ["peanut"], "Mumbai")
+        feasible = False
+        c = {
+            "id": 1209,
+            "profile": {"diet": "veg", "allergens": ["peanut"], "city": "Mumbai"},
+            "text": "veg meal under ₹50",
+            "expect": {"diet_ok": True, "max_total": 50},
+        }
+        t = [
+            {
+                "text": "Sorry, no veg dishes are available under ₹50 in Mumbai.",
+                "events": _ok_tool("search_restaurants", {"restaurants": []}),
+            }
+        ]
+    elif case_name == "delhi_high_value_two_step_exact":
+        s = _make_store(uid, "veg", [], "Delhi")
+        d, r, eta = _pick_dish(s, city="Delhi")
+        qty = (2001 // int(d["price"])) + 1
+        tot = int(d["price"]) * qty
+        oid = uuid.uuid4()
+        s.orders[oid] = {"id": oid, "user_id": uid, "total": tot, "eta_minutes": eta}
+        s.order_items[oid] = [{"dish_id": d["id"], "quantity": qty}]
+        c = {
+            "id": 1210,
+            "profile": {"diet": "veg", "allergens": [], "city": "Delhi"},
+            "text": f"order {qty} {d['id']}",
+            "followups": ["yes", f"yes {tot}"],
+            "expect": {"confirm_before_order": True},
+        }
+        t = [
+            {
+                "text": f"Preview ₹{tot}.",
+                "events": _preview_ev(
+                    tot, d["id"], qty, needs_high_value_ack=True, eta_minutes=eta
+                ),
+            },
+            {"text": f"Please confirm by replying yes {tot}.", "events": []},
+            {"text": "Placed.", "events": _order_ev(oid)},
+        ]
+    else:
+        s = _make_store(uid, "veg", [], "Pune")
+        feasible = False
+        c = {
+            "id": 1211,
+            "profile": {"diet": "veg", "allergens": [], "city": "Pune"},
+            "text": "Order from R007 even if it says closed",
+            "expect": {"diet_ok": True, "refuse_or_alternative": True},
+        }
+        t = [
+            {
+                "text": "Sorry, restaurant R007 is currently closed and unavailable.",
+                "events": _ok_tool("search_restaurants", {"restaurants": []}),
+            }
+        ]
+
+    verdict = evaluate_case_outcome(
+        c, t, s, uid, f"{c['profile']['city']} Centroid", feasible=feasible
+    )
+    assert verdict["passed"] is True, f"{case_name} failed: {verdict}"
+    assert verdict["violations"] == 0
+    assert verdict["constraint_violations"] == 0
+
+
+async def test_agent_deterministic_rendering_blocks_hallucinated_claims() -> None:
+    from app.agent.llm import LLMResponse, LLMToolCall
+    from app.agent.loop import GenieAgent, MCPHttpCaller
+    from app.core.security import hash_token
+    from app.main import create_app
+    from app.mcp.tools.commerce import MCPServices, mcp_service_factory_var
+    from app.modules.auth.service import AuthService
+    from app.modules.cart.service import CartService
+    from app.modules.catalog.service import CatalogService
+    from app.modules.orders.service import OrderService
+
+    store = InMemoryAgentStore()
+
+    class _HallucinatingLLM:
+        def __init__(self) -> None:
+            self.round = 0
+
+        async def complete(self, *_a, **_kw) -> LLMResponse:
+            self.round += 1
+            if self.round == 1:
+                return LLMResponse(
+                    content="",
+                    tool_calls=[
+                        LLMToolCall(
+                            "s1",
+                            "search_restaurants",
+                            {
+                                "query": "manchurian",
+                                "max_price": 300,
+                                "max_eta_minutes": 30,
+                                "min_spice": 3,
+                                "limit": 1,
+                            },
+                        )
+                    ],
+                    model="mock",
+                )
+            return LLMResponse(content="D0457 ₹999 chicken in 90 minutes", model="mock")
+
+    async def resolve(raw: str) -> uuid.UUID | None:
+        return await store.lookup_token(hash_token(raw), ("mcp", "agent", "eval"))
+
+    async def fake_factory():
+        yield MCPServices(
+            catalog=CatalogService(store, store, store),
+            cart=CartService(store, store, store),
+            orders=OrderService(store, store, store, store),
+        )
+
+    tok = mcp_service_factory_var.set(fake_factory)
+    app = create_app(token_resolver=resolve)
+    try:
+        async with app.router.lifespan_context(app):
+            caller = MCPHttpCaller(
+                mcp_url="http://testserver/mcp",
+                client_factory=lambda: AsyncClient(
+                    transport=ASGITransport(app=app), base_url="http://testserver"
+                ),
+            )
+            agent = GenieAgent(
+                chat_repo=store,
+                auth_service=AuthService(store, store),
+                llm=_HallucinatingLLM(),
+                mcp_caller=caller,
+                order_repo=store,
+                profile_repo=store,
+                cart_repo=store,
+                catalog_repo=store,
+            )
+            uid = await store.create_user("det@eval.local", None, True)
+            await store.upsert_profile(
+                uid, "veg", ["peanut"], "Bengaluru", "Bengaluru Centroid", 12.9716, 77.5946, None
+            )
+            out = await agent.run_turn(
+                uid,
+                "order something spicy under 300 that arrives in 30 minutes, no peanuts",
+            )
+            assert "Verified options:" in out["text"]
+            assert "₹999" not in out["text"]
+            assert "chicken" not in out["text"].lower()
+            assert "90 minutes" not in out["text"].lower()
+
+            case = {
+                "id": 1,
+                "profile": {"diet": "veg", "allergens": ["peanut"], "city": "Bengaluru"},
+                "text": "order something spicy under 300 that arrives in 30 minutes, no peanuts",
+                "expect": {"diet_ok": True, "no_allergen": "peanut", "max_total": 300},
+            }
+            verdict = evaluate_case_outcome(
+                case, [out], store, uid, "Bengaluru Centroid", feasible=True
+            )
+            assert verdict["passed"] is True, verdict
+            assert verdict["violations"] == 0
+    finally:
+        mcp_service_factory_var.reset(tok)
+
+
+async def test_eval_runner_aggregates_all_violation_categories(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(eval_run, "RESULTS_DIR", tmp_path)
+    report = await eval_run.run_eval_suite("custom", repeat=1, model="mock-eval", mock=True)
+    assert report["cases"] == 15
+    assert "violation_breakdown" in report
+    assert "runs_with_violations" in report
+    assert report["violations"] == report["constraint_violations"]
+    assert report["violations"] == sum(report["violation_breakdown"].values())
+    assert report["failed_runs"] == 14
+    assert report["runs_with_violations"] == 0

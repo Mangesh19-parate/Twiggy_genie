@@ -1,5 +1,6 @@
 import asyncio
 import json
+import re
 import time
 import uuid
 from collections.abc import AsyncIterator, Callable
@@ -370,6 +371,77 @@ def _update_conv_state_from_tool(
         state["selected_items"] = items
         changed = True
     return changed
+
+
+_REC_DISH_RE = re.compile(r"\b(D\d{4})\b", re.IGNORECASE)
+_REC_REST_RE = re.compile(r"\b(R\d{3})\b", re.IGNORECASE)
+_REC_PRICE_RE = re.compile(r"(?:₹|rs\.?|inr)\s*(\d[\d,]*)", re.IGNORECASE)
+_REC_ETA_RE = re.compile(r"\b(?:eta\s*|in\s+|within\s+)?(\d+)\s*min(?:ute)?s?\b", re.IGNORECASE)
+
+
+def _format_verified_recommendations(recs: list[dict[str, Any]]) -> str:
+    lines: list[str] = []
+    for r in recs[:3]:
+        line = (
+            f"- {r['name']} ({r['dish_id']}) from {r['restaurant_name']} "
+            f"({r['restaurant_id']}) — ₹{int(r['price'])}"
+        )
+        if r.get("eta_minutes") is not None:
+            line += f", ETA {int(r['eta_minutes'])} min"
+        if r.get("reason"):
+            line += f" ({r['reason']})"
+        lines.append(line)
+    return "\n".join(lines)
+
+
+def _has_ungrounded_recommendation_claim(text: str, recs: list[dict[str, Any]]) -> bool:
+    valid_dids = {str(r["dish_id"]).upper() for r in recs if r.get("dish_id")}
+    valid_rids = {str(r["restaurant_id"]).upper() for r in recs if r.get("restaurant_id")}
+    valid_prices = {int(r["price"]) for r in recs if r.get("price") is not None}
+    valid_etas = {int(r["eta_minutes"]) for r in recs if r.get("eta_minutes") is not None}
+    for did in _REC_DISH_RE.findall(text):
+        if did.upper() not in valid_dids:
+            return True
+    for rid in _REC_REST_RE.findall(text):
+        if rid.upper() not in valid_rids:
+            return True
+    for raw_p in _REC_PRICE_RE.findall(text):
+        if int(raw_p.replace(",", "")) not in valid_prices:
+            return True
+    for raw_e in _REC_ETA_RE.findall(text):
+        if valid_etas and int(raw_e) not in valid_etas:
+            return True
+    text_low = text.lower()
+    rec_names = " ".join(str(r.get("name") or "").lower() for r in recs)
+    for meat in (
+        "chicken",
+        "mutton",
+        "lamb",
+        "fish",
+        "prawn",
+        "prawns",
+        "shrimp",
+        "crab",
+        "beef",
+        "pork",
+    ):
+        if re.search(rf"\b{meat}\b", text_low) and meat not in rec_names:
+            return True
+    return False
+
+
+def _reconcile_recommendation_reply(reply_text: str, recs: list[dict[str, Any]]) -> str:
+    """Ensure factual recommendation details match structured tool results."""
+    rendered = _format_verified_recommendations(recs)
+    if not reply_text or _has_ungrounded_recommendation_claim(reply_text, recs):
+        return f"Verified options:\n{rendered}"
+    if all(
+        str(r["dish_id"]).upper() in reply_text.upper()
+        and f"₹{int(r['price'])}" in reply_text
+        for r in recs[:1]
+    ):
+        return reply_text
+    return f"{reply_text}\n{rendered}"
 
 
 class GenieAgent:
@@ -1055,6 +1127,7 @@ class GenieAgent:
             replacement_added_this_turn = False
             cart_mutated_since_preview = False
             cart_has_items_after_mutation = bool(cart_view.get("items"))
+            turn_recs: list[dict[str, Any]] = []
 
             while True:
                 llm_rounds += 1
@@ -1078,6 +1151,7 @@ class GenieAgent:
                     stream_fn = getattr(self.llm, "stream_complete", None)
                     if callable(stream_fn):
                         streamed_chunks: list[str] = []
+                        defer_stream = bool(turn_recs)
                         async with asyncio.timeout(remaining):
                             async for chunk in stream_fn(
                                 llm_messages, AGENT_TOOLS, model_override=model_override
@@ -1085,9 +1159,10 @@ class GenieAgent:
                                 if chunk["type"] == "text_delta":
                                     delta = str(chunk["delta"])
                                     if delta:
-                                        streamed_text = True
                                         streamed_chunks.append(delta)
-                                        yield ("text_delta", {"delta": delta})
+                                        if not defer_stream:
+                                            streamed_text = True
+                                            yield ("text_delta", {"delta": delta})
                                 elif chunk["type"] == "complete":
                                     llm_resp = chunk["response"]
                         if llm_resp is None:
@@ -1112,6 +1187,12 @@ class GenieAgent:
 
                 if not llm_resp.tool_calls:
                     reply_text = llm_resp.content.strip()
+                    if (
+                        turn_recs
+                        and not cart_mutated_since_preview
+                        and not gate_cid
+                    ):
+                        reply_text = _reconcile_recommendation_reply(reply_text, turn_recs)
                     if cart_mutated_since_preview and cart_has_items_after_mutation:
                         p_args: dict[str, Any] = {}
                         if request_max_total is not None:
@@ -1412,12 +1493,16 @@ class GenieAgent:
                     if not is_err:
                         if _update_conv_state_from_tool(conv_state, tc.name, res):
                             conv_state_dirty = True
+                            if tc.name in {"search_restaurants", "get_menu"}:
+                                turn_recs = list(conv_state.get("recent_recommendations") or [])
                         if tc.name in {"add_to_cart", "update_cart_item"}:
+                            turn_recs = []
                             cart_mutated_since_preview = True
                             cart_has_items_after_mutation = bool(res.get("items"))
                             if tc.name == "add_to_cart":
                                 replacement_added_this_turn = True
                         elif tc.name == "preview_order":
+                            turn_recs = []
                             cart_mutated_since_preview = False
                             cid = uuid.UUID(res["confirmation_id"])
                             conf_row = await self.order_repo.get_confirmation(cid, user_id)

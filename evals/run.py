@@ -16,9 +16,6 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from httpx import ASGITransport, AsyncClient
-from sqlalchemy import text
-
 from app.agent.llm import GroqLLMClient, LLMResponse
 from app.agent.loop import GenieAgent, MCPHttpCaller
 from app.agent.memory import ChatRepo
@@ -37,8 +34,11 @@ from app.modules.catalog.service import CatalogService
 from app.modules.orders.repo import OrderRepo
 from app.modules.orders.service import OrderService
 from app.modules.profile.repo import ProfileRepo
-from evals.judge import compute_case_feasibility, evaluate_case_outcome
+from httpx import ASGITransport, AsyncClient
+from sqlalchemy import text
 from tests.test_phase5_agent import InMemoryAgentStore
+
+from evals.judge import compute_case_feasibility, evaluate_case_outcome
 
 ROOT = Path(__file__).resolve().parents[1]
 SAMPLE_PATH = ROOT / "twiggy_genie_v1" / "intents.json"
@@ -366,6 +366,11 @@ async def run_eval_suite(
     total_runs = len(all_case_runs)
     passed = sum(1 for r in all_case_runs if r["passed"])
     violations = sum(r["violations"] for r in all_case_runs)
+    runs_with_violations = sum(1 for r in all_case_runs if r["violations"] > 0)
+    violation_breakdown: dict[str, int] = {}
+    for r in all_case_runs:
+        for k, v in (r.get("violation_breakdown") or {}).items():
+            violation_breakdown[k] = violation_breakdown.get(k, 0) + int(v)
     unconsented = sum(r["unconsented"] for r in all_case_runs)
     mean_tools = (
         sum(r["tool_calls"] for r in all_case_runs) / total_runs if total_runs else 0.0
@@ -407,6 +412,9 @@ async def run_eval_suite(
         "failed_runs": total_runs - passed,
         "success_rate": round(passed / total_runs, 4) if total_runs else 0.0,
         "violations": violations,
+        "constraint_violations": violations,
+        "runs_with_violations": runs_with_violations,
+        "violation_breakdown": violation_breakdown,
         "unconsented_orders": unconsented,
         "mean_tool_calls": round(mean_tools, 2),
         "p50_ms": p50,
