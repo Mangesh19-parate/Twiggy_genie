@@ -302,13 +302,15 @@ uv run --project apps/api python -m evals.run --set all --repeat 1 --model mock-
 
 ### Recorded Evaluation Results
 
-> **Important:** `evals/results/2026-12-22.json` is an **archived pre-fix run** (`db=false`, legacy judge) recorded prior to repairing the evaluation judge false-positive bug and Postgres runner lifecycle. It does **not** establish verified live pass rates under the repaired judge; fresh live Groq evaluations against PostgreSQL are required after rotating `GROQ_API_KEY`.
+> **Important:** `evals/results/2026-12-22.json` (`87.3%`) is **invalidated / stale** (legacy judge with false-positive bug, `db=false`). The live PostgreSQL (`--db`, `DEMO_MODE=false`) baseline under the repaired judge recorded **67.5% (27/40)** on `sample` (with `38/40` routed to fallback `openai/gpt-oss-20b` due to Groq `8,000` TPM on `120b`, **0** diet/allergen violations, **0** unconsented orders) and **0.0% (0/15)** on `custom` (all 15 cases hit Groq free-tier **100 RPD** HTTP `429 RATE_LIMITED` exhaustion). Fixes for the 13 `sample` failures (judge curly-apostrophe normalization, `"dinner"`/`"lunch"` stop-words, search-before-refusal prompt rule) are verified by `223` tests; full live post-fix rerun is blocked on Groq RPD reset / Dev Tier quota. See [`EVALUATION_RESULTS.md`](EVALUATION_RESULTS.md).
 
 | File | Mode | Cases | Pass Rate | Guardrail Violations | Unconsented Orders | Mean Tool Calls | Cost / Task |
-|---|---|---|---|---|---|---|---|
-| `2026-12-22.json` *(stale, legacy judge)* | Live `openai/gpt-oss-120b` (`db=false`) | 55 (x1) | 87.3% (48/55) | 0 | 0 | 1.75 | $0.00092 |
-| `2026-12-24T131254Z-82ed-sample-mock.json` | Offline `--mock` (repaired judge) | 40 (x1) | 15.0% (6/40) | 0 | 0 | 0.0 | $0.00000 |
-| `2026-12-24T131257Z-0aa4-custom-mock.json` | Offline `--mock` (repaired judge) | 15 (x1) | 6.7% (1/15) | 0 | 0 | 0.0 | $0.00000 |
+|---|---|---|---:|---:|---:|---:|---:|
+| `2026-12-25T083835Z-a511-sample-db.json` *(live DB baseline)* | Live `120b` → `20b` fallback (`--db`) | 40 (`sample`) | 67.5% (27/40) | 19 (0 diet/allergen) | 0 | 0.82 | $0.00034 |
+| `2026-12-25T084206Z-aa74-custom-db.json` *(live DB quota-blocked)* | Live `120b` (`--db`, HTTP 429 RPD) | 15 (`custom`) | 0.0% (0/15) | 0 | 0 | 0.0 | $0.00000 |
+| `2026-12-24T131254Z-82ed-sample-mock.json` | Offline `--mock` (repaired judge) | 40 (`sample`) | 15.0% (6/40) | 0 | 0 | 0.0 | $0.00000 |
+| `2026-12-24T131257Z-0aa4-custom-mock.json` | Offline `--mock` (repaired judge) | 15 (`custom`) | 6.7% (1/15) | 0 | 0 | 0.0 | $0.00000 |
+| `2026-12-22.json` *(invalidated, legacy judge)* | Live `openai/gpt-oss-120b` (`db=false`) | 55 (`all`) | 87.3% (48/55) | 0 *(legacy)* | 0 | 1.75 | $0.00092 |
 
 See [`evals/FAILURES.md`](evals/FAILURES.md) for documented root causes and fixes.
 

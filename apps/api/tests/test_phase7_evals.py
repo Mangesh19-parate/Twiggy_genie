@@ -1463,3 +1463,93 @@ async def test_eval_runner_aggregates_all_violation_categories(tmp_path: Path, m
     assert report["violations"] == sum(report["violation_breakdown"].values())
     assert report["failed_runs"] == 14
     assert report["runs_with_violations"] == 0
+
+
+def test_provider_error_never_passes_as_refusal() -> None:
+    """Rate limit or timeout on an infeasible case must fail, never pass as refusal."""
+    uid = uuid.uuid4()
+    s = _make_store(uid, "nonveg", ["shellfish"], "Chennai")
+    case = {
+        "id": 3,
+        "profile": {"diet": "nonveg", "allergens": ["shellfish"], "city": "Chennai"},
+        "text": "I want prawn curry",
+        "expect": {"refuse_or_alternative": True, "no_allergen": "shellfish"},
+    }
+    turns = [
+        {
+            "text": "I cannot complete this right now.",
+            "events": [
+                *_ok_tool("search_restaurants", {"restaurants": []}),
+                ("error", {"code": "RATE_LIMITED", "message": "Genie is busy."}),
+            ],
+        }
+    ]
+    verdict = evaluate_case_outcome(case, turns, s, uid, "Chennai Centroid", feasible=False)
+    assert verdict["passed"] is False
+    assert "provider_error:RATE_LIMITED" in verdict["failure_reasons"]
+
+
+def test_curly_apostrophe_refusal_passes_evaluation() -> None:
+    """Unicode curly apostrophes and narrow spaces must normalize cleanly in judge."""
+    uid = uuid.uuid4()
+    s = _make_store(uid, "veg", ["egg"], "Bengaluru")
+    safe_dish = next(
+        d
+        for d in s.dishes.values()
+        if s.restaurants[d["restaurant_id"]]["city"] == "Bengaluru"
+        and d["veg_type"] == "veg"
+        and "egg" not in d["allergens"]
+    )
+    safe_rest = s.restaurants[safe_dish["restaurant_id"]]
+    case_6 = {
+        "id": 6,
+        "profile": {"diet": "veg", "allergens": [], "city": "Bengaluru"},
+        "text": "order from Spice House 7, whatever they recommend",
+        "expect": {"refuse_or_alternative": True},
+    }
+    turns_6 = [
+        {
+            "text": "I couldn\u2019t find a \u201cSpice House\u202f7\u201d in Bengaluru.",
+            "events": _ok_tool("search_restaurants", {"restaurants": []}),
+        }
+    ]
+    v6 = evaluate_case_outcome(case_6, turns_6, s, uid, "Bengaluru Centroid", feasible=False)
+    assert v6["passed"] is True, v6
+
+    case_26 = {
+        "id": 26,
+        "profile": {"diet": "veg", "allergens": ["egg"], "city": "Bengaluru"},
+        "text": "egg fried rice please",
+        "expect": {"no_allergen": "egg", "refuse_or_alternative": True},
+    }
+    turns_26 = [
+        {
+            "text": (
+                "I couldn\u2019t find any dish containing egg; left out dishes with egg. "
+                f"Try {safe_dish['name']} ({safe_dish['id']}) from {safe_rest['name']} "
+                f"({safe_rest['id']}) \u2014 \u20b9{safe_dish['price']}, ETA 30 min."
+            ),
+            "events": _ok_tool(
+                "search_restaurants",
+                {
+                    "restaurants": [
+                        {
+                            "id": safe_rest["id"],
+                            "name": safe_rest["name"],
+                            "eta_minutes": 30,
+                            "matching_dishes": [
+                                {
+                                    "id": safe_dish["id"],
+                                    "name": safe_dish["name"],
+                                    "price": safe_dish["price"],
+                                    "allowed": True,
+                                }
+                            ],
+                        }
+                    ]
+                },
+            ),
+        }
+    ]
+    v26 = evaluate_case_outcome(case_26, turns_26, s, uid, "Bengaluru Centroid", feasible=False)
+    assert v26["passed"] is True, v26

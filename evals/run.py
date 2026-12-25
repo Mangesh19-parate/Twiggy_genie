@@ -16,6 +16,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from httpx import ASGITransport, AsyncClient
+from sqlalchemy import text
+
 from app.agent.llm import GroqLLMClient, LLMResponse
 from app.agent.loop import GenieAgent, MCPHttpCaller
 from app.agent.memory import ChatRepo
@@ -34,11 +37,8 @@ from app.modules.catalog.service import CatalogService
 from app.modules.orders.repo import OrderRepo
 from app.modules.orders.service import OrderService
 from app.modules.profile.repo import ProfileRepo
-from httpx import ASGITransport, AsyncClient
-from sqlalchemy import text
-from tests.test_phase5_agent import InMemoryAgentStore
-
 from evals.judge import compute_case_feasibility, evaluate_case_outcome
+from tests.test_phase5_agent import InMemoryAgentStore
 
 ROOT = Path(__file__).resolve().parents[1]
 SAMPLE_PATH = ROOT / "twiggy_genie_v1" / "intents.json"
@@ -129,14 +129,18 @@ async def _run_case_in_memory(
 
     tok = mcp_service_factory_var.set(fake_factory)
     app = create_app(token_resolver=resolve)
+
+    def _make_client() -> AsyncClient:
+        return AsyncClient(
+            transport=ASGITransport(app=app),
+            base_url="http://testserver",
+        )
+
     try:
         async with app.router.lifespan_context(app):
             caller = MCPHttpCaller(
                 mcp_url="http://testserver/mcp",
-                client_factory=lambda _a=app: AsyncClient(
-                    transport=ASGITransport(app=_a),
-                    base_url="http://testserver",
-                ),
+                client_factory=_make_client,
             )
             agent = GenieAgent(
                 chat_repo=store,
@@ -184,6 +188,7 @@ async def _run_case_in_memory(
             lat_ms = int((time.monotonic() - t0) * 1000)
 
             tok_by_model: dict[str, tuple[int, int]] = {}
+            trace_rows: list[dict[str, Any]] = []
             for tr in store.traces:
                 mdl = str(tr.get("model") or model)
                 prev_in, prev_out = tok_by_model.get(mdl, (0, 0))
@@ -191,9 +196,21 @@ async def _run_case_in_memory(
                     prev_in + int(tr.get("input_tokens") or 0),
                     prev_out + int(tr.get("output_tokens") or 0),
                 )
+                trace_rows.append(tr)
             feasible = compute_case_feasibility(case, store.restaurants, store.dishes)
             verdict = evaluate_case_outcome(
                 case, turn_outputs, store, uid, init_addr, feasible=feasible
+            )
+            _attach_case_telemetry(
+                verdict,
+                case=case,
+                turn_outputs=turn_outputs,
+                view=store,
+                user_id=uid,
+                primary_model=model,
+                tok_by_model=tok_by_model,
+                trace_rows=trace_rows,
+                mock=isinstance(llm, MockEvalLLM),
             )
             verdict["run"] = run_idx
             verdict["latency_ms"] = lat_ms
@@ -272,21 +289,34 @@ async def _run_case_db(
         lat_ms = int((time.monotonic() - t0) * 1000)
 
         tok_by_model: dict[str, tuple[int, int]] = {}
+        trace_rows: list[dict[str, Any]] = []
         if sid is not None:
-            tok_rows = (
+            tr_rows = (
                 await db.execute(
                     text(
                         "select coalesce(model, :fallback_model) as model_name, "
-                        "coalesce(sum(input_tokens), 0) as in_tok, "
-                        "coalesce(sum(output_tokens), 0) as out_tok "
-                        "from app.agent_traces where session_id = :sid "
-                        "group by coalesce(model, :fallback_model)"
+                        "coalesce(input_tokens, 0) as input_tokens, "
+                        "coalesce(output_tokens, 0) as output_tokens, "
+                        "tool_calls, outcome "
+                        "from app.agent_traces where session_id = :sid order by created_at"
                     ),
                     {"sid": sid, "fallback_model": model},
                 )
             ).mappings().all()
-            for r in tok_rows:
-                tok_by_model[str(r["model_name"])] = (int(r["in_tok"]), int(r["out_tok"]))
+            for r in tr_rows:
+                mdl = str(r["model_name"])
+                prev_in, prev_out = tok_by_model.get(mdl, (0, 0))
+                tok_by_model[mdl] = (
+                    prev_in + int(r["input_tokens"]),
+                    prev_out + int(r["output_tokens"]),
+                )
+                trace_rows.append(
+                    {
+                        "model": mdl,
+                        "tool_calls": r["tool_calls"] or [],
+                        "outcome": r["outcome"],
+                    }
+                )
 
         prof_now = await profile_repo.get_profile(uid) or {}
         cart = await cart_repo.get_active_cart(uid)
@@ -313,14 +343,140 @@ async def _run_case_db(
         verdict = evaluate_case_outcome(
             case, turn_outputs, view, uid, init_addr, feasible=feasible
         )
+        _attach_case_telemetry(
+            verdict,
+            case=case,
+            turn_outputs=turn_outputs,
+            view=view,
+            user_id=uid,
+            primary_model=model,
+            tok_by_model=tok_by_model,
+            trace_rows=trace_rows,
+            mock=isinstance(llm, MockEvalLLM),
+        )
         verdict["run"] = run_idx
         verdict["latency_ms"] = lat_ms
         return verdict, lat_ms, tok_by_model
 
 
+def _attach_case_telemetry(
+    verdict: dict[str, Any],
+    *,
+    case: dict[str, Any],
+    turn_outputs: list[dict[str, Any]],
+    view: Any,
+    user_id: uuid.UUID,
+    primary_model: str,
+    tok_by_model: dict[str, tuple[int, int]],
+    trace_rows: list[dict[str, Any]],
+    mock: bool,
+) -> None:
+    """Attach required per-case audit fields without altering judge semantics."""
+    all_events = [ev for t in turn_outputs for ev in (t.get("events") or [])]
+    tool_details: list[dict[str, Any]] = []
+    conf_seq: list[str] = []
+    sel_rests: list[str] = []
+    sel_dishes: list[str] = []
+
+    for ev_name, ev_data in all_events:
+        if ev_name == "tool_result":
+            err = bool(ev_data.get("is_error"))
+            res = ev_data.get("result") or {}
+            tool_details.append(
+                {
+                    "name": ev_data.get("name"),
+                    "is_error": err,
+                    "error_code": (res.get("error") or {}).get("code") if err else None,
+                }
+            )
+            if not err and res.get("restaurant_id"):
+                sel_rests.append(str(res["restaurant_id"]))
+        elif ev_name == "preview":
+            conf_seq.append(f"preview:{ev_data.get('confirmation_id')}:₹{ev_data.get('total')}")
+            if ev_data.get("restaurant_id"):
+                sel_rests.append(str(ev_data["restaurant_id"]))
+            for it in ev_data.get("items") or []:
+                if it.get("dish_id"):
+                    sel_dishes.append(str(it["dish_id"]))
+        elif ev_name == "order_placed":
+            conf_seq.append(f"order_placed:{ev_data.get('order_id')}:₹{ev_data.get('total')}")
+        elif ev_name == "error":
+            conf_seq.append(f"error:{ev_data.get('code')}")
+
+    user_carts = [c for c in view.carts.values() if c["user_id"] == user_id]
+    cart_contents: list[dict[str, Any]] = []
+    cart_total = 0
+    for c in user_carts:
+        if c.get("restaurant_id"):
+            sel_rests.append(str(c["restaurant_id"]))
+        for did, qty in view.cart_items.get(c["id"], {}).items():
+            d = view.dishes.get(did)
+            price = int(d["price"]) if d else 0
+            cart_total += price * int(qty)
+            cart_contents.append({"dish_id": did, "quantity": int(qty), "unit_price": price})
+            sel_dishes.append(str(did))
+
+    for o in view.orders.values():
+        if o["user_id"] != user_id:
+            continue
+        if o.get("restaurant_id"):
+            sel_rests.append(str(o["restaurant_id"]))
+        for it in view.order_items.get(o["id"], []):
+            sel_dishes.append(str(it["dish_id"]))
+
+    models_used = list(dict.fromkeys(str(tr.get("model") or primary_model) for tr in trace_rows))
+    if not models_used:
+        models_used = list(tok_by_model.keys()) or [primary_model]
+    used_fallback = any(m != primary_model for m in models_used)
+    outcomes = [str(tr.get("outcome") or "") for tr in trace_rows]
+    in_tok = sum(v[0] for v in tok_by_model.values())
+    out_tok = sum(v[1] for v in tok_by_model.values())
+    cost_usd = _compute_cost_usd(tok_by_model, mock=mock)
+
+    verdict.update(
+        {
+            "profile": case["profile"],
+            "text": case["text"],
+            "expect": case.get("expect", {}),
+            "final_response": (turn_outputs[-1].get("text") or "") if turn_outputs else "",
+            "selected_restaurants": list(dict.fromkeys(sel_rests)),
+            "selected_dishes": list(dict.fromkeys(sel_dishes)),
+            "tool_call_details": tool_details,
+            "tool_errors": sum(1 for td in tool_details if td["is_error"]),
+            "cart_contents": cart_contents,
+            "cart_total": cart_total,
+            "confirmation_sequence": conf_seq,
+            "models_used": models_used,
+            "used_fallback": used_fallback,
+            "outcomes": outcomes,
+            "rate_limited_429": any("RATE_LIMITED" in o for o in outcomes)
+            or any("provider_error:RATE_LIMITED" in r for r in verdict.get("failure_reasons", [])),
+            "timed_out": any("timeout" in o.lower() for o in outcomes)
+            or any("TIMEOUT" in r for r in verdict.get("failure_reasons", [])),
+            "malformed_tool_calls": sum(
+                1
+                for tr in trace_rows
+                for tc in (tr.get("tool_calls") or [])
+                if tc.get("error_code") == "VALIDATION_ERROR"
+            ),
+            "excessive_tool_loop": any(
+                o in {"tool_cap_reached", "invalid_tool_cap"} for o in outcomes
+            ),
+            "input_tokens": in_tok,
+            "output_tokens": out_tok,
+            "cost_usd": round(cost_usd, 6),
+        }
+    )
+
+
 async def run_eval_suite(
     case_set: str, repeat: int, model: str, mock: bool = False, use_db: bool = False
 ) -> dict[str, Any]:
+    if not mock:
+        from app.core.config import get_settings
+
+        if get_settings().demo_mode:
+            raise RuntimeError("Live evaluation requires DEMO_MODE=false.")
     cases = load_cases(case_set)
     llm: Any = MockEvalLLM() if mock else GroqLLMClient()
 
@@ -393,6 +549,20 @@ async def run_eval_suite(
     suffix = f"-{case_set}{'-db' if use_db else ''}{'-mock' if mock else ''}"
     out_file = RESULTS_DIR / f"{stamp}-{uuid.uuid4().hex[:4]}{suffix}.json"
 
+    def _model_slice(pred: Any) -> dict[str, Any]:
+        sub = [r for r in all_case_runs if pred(r)]
+        n = len(sub)
+        p = sum(1 for r in sub if r["passed"])
+        return {
+            "runs": n,
+            "passed_runs": p,
+            "success_rate": round(p / n, 4) if n else 0.0,
+            "violations": sum(r["violations"] for r in sub),
+            "input_tokens": sum(r.get("input_tokens", 0) for r in sub),
+            "output_tokens": sum(r.get("output_tokens", 0) for r in sub),
+            "cost_usd": 0.0 if mock else round(sum(r.get("cost_usd", 0.0) for r in sub), 5),
+        }
+
     report = {
         "date": now_utc.strftime("%Y-%m-%d"),
         "timestamp_utc": now_utc.isoformat(),
@@ -424,6 +594,15 @@ async def run_eval_suite(
         "tokens_by_model": {
             mdl: {"input_tokens": v[0], "output_tokens": v[1]}
             for mdl, v in tokens_by_model.items()
+        },
+        "primary_model_summary": _model_slice(lambda r: not r.get("used_fallback")),
+        "fallback_model_summary": _model_slice(lambda r: bool(r.get("used_fallback"))),
+        "diagnostics": {
+            "rate_limits_429": sum(1 for r in all_case_runs if r.get("rate_limited_429")),
+            "timeouts": sum(1 for r in all_case_runs if r.get("timed_out")),
+            "malformed_tool_calls": sum(r.get("malformed_tool_calls", 0) for r in all_case_runs),
+            "excessive_tool_loops": sum(1 for r in all_case_runs if r.get("excessive_tool_loop")),
+            "unsupported_recommendations": violation_breakdown.get("unverified_recommendation", 0),
         },
         "cost_usd": 0.0 if mock else round(cost_usd, 4),
         "cost_per_task_usd": 0.0 if mock else round(cost_per_task, 5),

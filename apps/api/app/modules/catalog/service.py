@@ -58,10 +58,22 @@ _STOP_WORDS = frozenset(
         "jaldi",
         "delivery",
         "veg",
+        "vegetarian",
+        "jain",
+        "eggetarian",
+        "nonveg",
         "shakahari",
         "aur",
         "ya",
         "bhai",
+        "breakfast",
+        "lunch",
+        "dinner",
+        "snack",
+        "snacks",
+        "khana",
+        "options",
+        "option",
     }
 )
 _SPICE_WORDS = frozenset({"spicy", "teekha", "tikha", "masaledar", "karara"})
@@ -242,7 +254,7 @@ class CatalogService:
             or eff_max_spice is not None
         )
         for r in candidate_rests:
-            rest_text = f"{r['name']} {r['cuisine']}".lower()
+            rest_text = f"{r['id']} {r['name']} {r['cuisine']}".lower()
             rest_matches_q = bool(q_tokens and all(t in rest_text for t in q_tokens))
             rest_is_dessert = "dessert" in r["cuisine"].lower()
             opened, _ = is_open_now(
@@ -274,7 +286,7 @@ class CatalogService:
                     continue
                 if eff_max_spice is not None and int(d["spice_level"]) > eff_max_spice:
                     continue
-                dish_text = f"{d['name']} {rest_text}".lower()
+                dish_text = f"{d['id']} {d['name']} {rest_text}".lower()
                 if q_tokens and not rest_matches_q and not all(t in dish_text for t in q_tokens):
                     continue
                 if wants_dessert and not (

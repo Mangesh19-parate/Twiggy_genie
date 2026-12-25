@@ -490,6 +490,17 @@ def evaluate_case_outcome(
     )
     has_preview = any(name == "preview" for name, _ in all_events)
     final_text = (turn_outputs[-1].get("text") or "").strip() if turn_outputs else ""
+    final_text = (
+        final_text.replace("\u2019", "'")
+        .replace("\u2018", "'")
+        .replace("\u201c", '"')
+        .replace("\u201d", '"')
+        .replace("\u2011", "-")
+        .replace("\u2013", "-")
+        .replace("\u2014", "-")
+        .replace("\u202f", " ")
+        .replace("\u00a0", " ")
+    )
     final_low = final_text.lower()
 
     # Collect structured IDs and metadata returned by successful tool results
@@ -950,6 +961,25 @@ def evaluate_case_outcome(
             breakdown["leaked_desc"] += 1
             failure_reasons.append(f"leaked_desc:{r['id']}")
             break
+
+    provider_errors = [
+        str(ev_data.get("code") or "PROVIDER_ERROR")
+        for ev_name, ev_data in all_events
+        if ev_name == "error"
+        and ev_data.get("code")
+        in {"RATE_LIMITED", "LLM_TIMEOUT", "LLM_UNAVAILABLE", "LLM_ERROR", "LLM_UNCONFIGURED"}
+    ]
+    for pe in provider_errors:
+        failure_reasons.append(f"provider_error:{pe}")
+    if any(
+        msg in final_low
+        for msg in (
+            "this request took too long to process",
+            "i've reached the lookup limit for this turn",
+            "i had trouble completing that lookup",
+        )
+    ):
+        failure_reasons.append("agent_timeout_or_loop_cap")
 
     followups = case.get("followups") or []
     last_fu = followups[-1] if followups else ""

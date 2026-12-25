@@ -513,3 +513,33 @@ async def test_hinglish_chat_flow_preserves_guardrails_and_replies_in_hinglish()
                 assert store.traces[-1]["outcome"] == "confirmation_cancelled"
     finally:
         mcp_service_factory_var.reset(tok)
+
+
+async def test_catalog_search_jain_stopword_and_dish_id_query() -> None:
+    store = InMemoryCatalogCartStore()
+    uid_jain = await store.create_user("jain-q@test.dev", "hash")
+    await store.upsert_profile(uid_jain, "jain", [], "Mumbai", None, 19.076, 72.8777, None)
+    svc = CatalogService(store, store, store)
+
+    res_jain = await svc.search_restaurants(uid_jain, query="Jain", limit=5)
+    assert len(res_jain.restaurants) >= 1
+    assert all(
+        d.jain_friendly for r in res_jain.restaurants for d in r.matching_dishes
+    )
+
+    uid_blr = await store.create_user("id-q@test.dev", "hash")
+    await store.upsert_profile(uid_blr, "veg", [], "Bengaluru", None, 12.9716, 77.5946, None)
+    res_id = await svc.search_restaurants(uid_blr, query="D0001", limit=3)
+    assert any(
+        d.id == "D0001" for r in res_id.restaurants for d in r.matching_dishes
+    )
+
+    uid_mum = await store.create_user("dinner-q@test.dev", "hash")
+    await store.upsert_profile(uid_mum, "veg", ["dairy"], "Mumbai", 350, 19.076, 72.8777, None)
+    res_dinner = await svc.search_restaurants(
+        uid_mum, query="vegetarian dinner", max_price=350, limit=5
+    )
+    assert len(res_dinner.restaurants) >= 1
+    assert any(
+        d.allowed and d.price <= 350 for r in res_dinner.restaurants for d in r.matching_dishes
+    )
