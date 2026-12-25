@@ -1,3 +1,4 @@
+import ssl
 from collections.abc import AsyncIterator
 from functools import lru_cache
 from typing import Any
@@ -14,7 +15,7 @@ from app.core.config import get_settings
 
 
 def normalize_asyncpg_url(raw_url: str) -> tuple[str, dict[str, Any]]:
-    """Normalize Render/Neon/Supabase PostgreSQL URLs for asyncpg."""
+    """Normalize Render/Neon/Supabase PostgreSQL URLs for asyncpg while preserving TLS."""
     url = raw_url.strip()
     if url.startswith("postgres://"):
         url = "postgresql+asyncpg://" + url[len("postgres://") :]
@@ -25,12 +26,43 @@ def normalize_asyncpg_url(raw_url: str) -> tuple[str, dict[str, Any]]:
     parsed = urlparse(url)
     params = parse_qsl(parsed.query, keep_blank_values=True)
     kept: list[tuple[str, str]] = []
+    sslmode: str | None = None
+    sslrootcert: str | None = None
     for k, v in params:
-        if k.lower() == "sslmode":
-            if v.lower() in {"require", "verify-ca", "verify-full"}:
-                connect_args["ssl"] = "require"
+        low = k.lower()
+        if low == "sslmode":
+            sslmode = v.strip().lower()
+            continue
+        if low == "sslrootcert":
+            sslrootcert = v.strip() or None
             continue
         kept.append((k, v))
+
+    if sslmode == "verify-full":
+        ctx = (
+            ssl.create_default_context(cafile=sslrootcert)
+            if sslrootcert
+            else ssl.create_default_context()
+        )
+        ctx.check_hostname = True
+        ctx.verify_mode = ssl.CERT_REQUIRED
+        connect_args["ssl"] = ctx
+    elif sslmode == "verify-ca":
+        ctx = (
+            ssl.create_default_context(cafile=sslrootcert)
+            if sslrootcert
+            else ssl.create_default_context()
+        )
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_REQUIRED
+        connect_args["ssl"] = ctx
+    elif sslmode == "require":
+        connect_args["ssl"] = "require"
+    elif sslmode == "disable":
+        connect_args["ssl"] = False
+    elif sslmode in {"prefer", "allow"}:
+        connect_args["ssl"] = sslmode
+
     if len(kept) != len(params):
         url = urlunparse(parsed._replace(query=urlencode(kept)))
 
@@ -43,7 +75,12 @@ def normalize_asyncpg_url(raw_url: str) -> tuple[str, dict[str, Any]]:
 @lru_cache
 def get_engine() -> AsyncEngine:
     url, connect_args = normalize_asyncpg_url(get_settings().database_url)
-    return create_async_engine(url, pool_pre_ping=True, connect_args=connect_args)
+    return create_async_engine(
+        url,
+        pool_pre_ping=True,
+        pool_recycle=300,
+        connect_args=connect_args,
+    )
 
 
 @lru_cache

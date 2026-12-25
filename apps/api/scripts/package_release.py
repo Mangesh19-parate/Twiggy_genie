@@ -30,8 +30,28 @@ EXCLUDED_DIRS = {
     "test-results",
 }
 EXCLUDED_SUFFIXES = {
-    ".pyc", ".pyo", ".pyd", ".pem", ".key", ".sqlite", ".sqlite3", ".db", ".log", ".tsbuildinfo",
+    ".pyc",
+    ".pyo",
+    ".pyd",
+    ".pem",
+    ".key",
+    ".crt",
+    ".cer",
+    ".p12",
+    ".pfx",
+    ".sqlite",
+    ".sqlite3",
+    ".db",
+    ".log",
+    ".tsbuildinfo",
+    ".tmp",
+    ".temp",
+    ".bak",
+    ".swp",
+    ".swo",
+    ".orig",
 }
+EXCLUDED_FILENAMES = {".DS_Store", "Thumbs.db", ".coverage", "coverage.xml"}
 SECRET_PATTERNS = (
     ("groq_key", re.compile(r"gsk_[A-Za-z0-9]{20,}")),
     ("api_key", re.compile(r"\bsk-[A-Za-z0-9_-]{20,}")),
@@ -65,6 +85,8 @@ def is_excluded(rel_path: Path) -> bool:
     if any(part in EXCLUDED_DIRS for part in parts):
         return True
     name = rel_path.name
+    if name in EXCLUDED_FILENAMES:
+        return True
     if (name == ".env" or name.startswith(".env.")) and name != ".env.example":
         return True
     if rel_path.suffix.lower() in EXCLUDED_SUFFIXES:

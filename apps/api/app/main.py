@@ -1,3 +1,4 @@
+import asyncio
 import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -7,9 +8,11 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from mcp.server.transport_security import TransportSecuritySettings
+from sqlalchemy import text
 
 from app.agent.router import router as agent_router
-from app.core.config import get_settings
+from app.core.config import get_settings, validate_production_settings
+from app.core.db import get_sessionmaker
 from app.core.demo import configure_demo_app, demo_resolve_token
 from app.core.errors import AppError
 from app.core.logging import new_request_id
@@ -21,6 +24,8 @@ from app.modules.catalog.router import router as catalog_router
 from app.modules.orders.router import router as orders_router
 from app.modules.profile.router import router as profile_router
 
+EXPECTED_MIGRATION_REVISION = "0003_confirmation_state"
+
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
@@ -30,6 +35,13 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
 
 def create_app(token_resolver: TokenResolver | None = None) -> FastAPI:
     settings = get_settings()
+    if settings.environment.lower() == "production":
+        prod_errors = validate_production_settings(settings)
+        if prod_errors:
+            raise RuntimeError(
+                "Invalid production configuration: " + "; ".join(prod_errors)
+            )
+
     app = FastAPI(title="Twiggy Genie API", lifespan=lifespan)
 
     app.add_middleware(
@@ -54,6 +66,77 @@ def create_app(token_resolver: TokenResolver | None = None) -> FastAPI:
     @app.get("/health")
     async def health() -> dict[str, str]:
         return {"status": "ok"}
+
+    @app.get("/ready")
+    async def ready() -> JSONResponse:
+        cfg = get_settings()
+        checks: dict[str, str] = {}
+
+        if cfg.environment.lower() == "production":
+            prod_errs = validate_production_settings(cfg)
+            checks["config"] = "ok" if not prod_errs else "invalid"
+        else:
+            checks["config"] = "ok"
+
+        if cfg.demo_mode:
+            checks["llm"] = "demo"
+            demo_store = getattr(app.state, "demo_store", None)
+            has_data = (
+                demo_store is not None
+                and len(getattr(demo_store, "restaurants", {})) > 0
+                and len(getattr(demo_store, "dishes", {})) > 0
+            )
+            checks["database"] = "demo"
+            checks["migrations"] = "demo"
+            checks["catalog"] = "ok" if has_data else "empty"
+            all_ok = checks["config"] == "ok" and has_data
+            return JSONResponse(
+                status_code=200 if all_ok else 503,
+                content={"status": "ready" if all_ok else "not_ready", "checks": checks},
+            )
+
+        checks["llm"] = "configured" if cfg.has_live_groq_key() else "unconfigured"
+        try:
+            async def _probe_db() -> tuple[str | None, int, int]:
+                async with get_sessionmaker()() as session:
+                    await session.execute(text("select 1"))
+                    mig = (
+                        await session.execute(
+                            text("select version_num from app.alembic_version limit 1")
+                        )
+                    ).scalar_one_or_none()
+                    counts = (
+                        await session.execute(
+                            text(
+                                "select (select count(*) from app.restaurants), "
+                                "(select count(*) from app.dishes)"
+                            )
+                        )
+                    ).one()
+                    return (str(mig) if mig is not None else None, int(counts[0]), int(counts[1]))
+
+            mig_ver, rest_count, dish_count = await asyncio.wait_for(_probe_db(), timeout=3.0)
+            checks["database"] = "ok"
+            checks["migrations"] = (
+                "ok" if mig_ver == EXPECTED_MIGRATION_REVISION else "mismatch"
+            )
+            checks["catalog"] = "ok" if (rest_count > 0 and dish_count > 0) else "empty"
+        except Exception:
+            checks["database"] = "unavailable"
+            checks["migrations"] = "unknown"
+            checks["catalog"] = "unknown"
+
+        all_ok = (
+            checks["config"] == "ok"
+            and checks["database"] == "ok"
+            and checks["migrations"] == "ok"
+            and checks["catalog"] == "ok"
+            and (cfg.environment.lower() != "production" or checks["llm"] == "configured")
+        )
+        return JSONResponse(
+            status_code=200 if all_ok else 503,
+            content={"status": "ready" if all_ok else "not_ready", "checks": checks},
+        )
 
     app.include_router(auth_router)
     app.include_router(profile_router)

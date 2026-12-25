@@ -1,3 +1,4 @@
+import ipaddress
 import uuid
 
 from fastapi import APIRouter, Depends, Request, Response
@@ -30,11 +31,37 @@ def _set_session_cookie(response: Response, raw_token: str) -> None:
     )
 
 
+def _is_trusted_proxy(
+    host: str, networks: tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...]
+) -> bool:
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return any(ip in net for net in networks)
+
+
 def _client_ip(request: Request) -> str:
+    peer = request.client.host if request.client else ""
     forwarded = request.headers.get("x-forwarded-for")
-    if forwarded:
-        return forwarded.split(",")[0].strip()
-    return request.client.host if request.client else "unknown"
+    if not peer:
+        return "unknown"
+    networks = get_settings().trusted_proxy_networks()
+    if forwarded and _is_trusted_proxy(peer, networks):
+        hops = [h.strip() for h in forwarded.split(",") if h.strip()]
+        for hop in reversed(hops):
+            try:
+                ip = ipaddress.ip_address(hop)
+            except ValueError:
+                continue
+            if not any(ip in net for net in networks):
+                return str(ip)
+        for hop in hops:
+            try:
+                return str(ipaddress.ip_address(hop))
+            except ValueError:
+                continue
+    return peer
 
 
 @router.post("/auth/signup", response_model=AuthUserResponse, status_code=201)

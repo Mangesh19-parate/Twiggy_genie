@@ -66,6 +66,10 @@ class SlidingWindowLimiter:
     def check(self, key: str) -> None:
         now = time.monotonic()
         cutoff = now - self.window_seconds
+        if len(self._hits) > 1000:
+            stale = [k for k, dq in self._hits.items() if not dq or dq[-1] < cutoff]
+            for k in stale:
+                del self._hits[k]
         bucket = self._hits[key]
         while bucket and bucket[0] < cutoff:
             bucket.popleft()
@@ -82,4 +86,4 @@ class SlidingWindowLimiter:
 
 
 login_limiter = SlidingWindowLimiter(max_requests=10, window_seconds=60)
-eval_limiter = SlidingWindowLimiter(max_requests=30, window_seconds=60)
+eval_limiter = SlidingWindowLimiter(max_requests=120, window_seconds=60)
