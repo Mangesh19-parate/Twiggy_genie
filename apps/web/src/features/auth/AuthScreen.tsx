@@ -90,7 +90,9 @@ export function AuthScreen() {
             </label>
             <input
               id="email"
+              name="email"
               type="email"
+              autoComplete="email"
               required
               value={email}
               onChange={(e) => setEmail(e.target.value)}
@@ -104,7 +106,9 @@ export function AuthScreen() {
             </label>
             <input
               id="password"
+              name="password"
               type="password"
+              autoComplete={mode === "login" ? "current-password" : "new-password"}
               required
               minLength={mode === "signup" ? 10 : 1}
               value={password}

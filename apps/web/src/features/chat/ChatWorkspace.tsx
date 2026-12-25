@@ -76,6 +76,19 @@ function isSimpleApprovalText(text: string): boolean {
     !/\b(but|lekin|make|change|add|remove|replace|instead|no|cancel)\b|\?/.test(low);
 }
 
+function renderFormattedText(text: string) {
+  const parts = text.split(/(\*\*[^*]+\*\*)/g);
+  return parts.map((part, idx) =>
+    part.startsWith("**") && part.endsWith("**") && part.length > 4 ? (
+      <strong key={idx} className="font-semibold">
+        {part.slice(2, -2)}
+      </strong>
+    ) : (
+      part
+    )
+  );
+}
+
 function examplePrompts(profile: Profile): string[] {
   const dietWord = profile.diet === "nonveg" ? "biryani or curry" : "spicy veg meal";
   const allergy = profile.allergens[0] ? `, no ${profile.allergens[0]}` : "";
@@ -131,11 +144,34 @@ export function ChatWorkspace() {
     }
   }, []);
 
+  const [restoredUserId, setRestoredUserId] = useState<string | null>(null);
+
   useEffect(() => {
     Promise.all([apiFetch<Profile>("/api/profile"), apiFetch<Cart>("/api/cart")])
       .then(([p, c]) => {
         setProfile(p);
         setCart(c);
+        try {
+          const raw = window.sessionStorage.getItem(`tg_chat_${p.user_id}`);
+          if (raw) {
+            const saved = JSON.parse(raw) as {
+              sessionId?: string | null;
+              messages?: ChatMessageItem[];
+              ticketStates?: Record<string, TicketState>;
+              activePreviewId?: string | null;
+              liveOrders?: Record<string, OrderDetail>;
+            };
+            if (saved.sessionId) setSessionId(saved.sessionId);
+            if (Array.isArray(saved.messages)) setMessages(saved.messages);
+            if (saved.ticketStates) setTicketStates(saved.ticketStates);
+            if (saved.activePreviewId) setActivePreviewId(saved.activePreviewId);
+            if (saved.liveOrders) setLiveOrders(saved.liveOrders);
+          }
+        } catch {
+          // ignore malformed sessionStorage
+        } finally {
+          setRestoredUserId(p.user_id);
+        }
       })
       .catch((err) => {
         if (err instanceof ApiClientError && err.status === 401) {
@@ -143,6 +179,18 @@ export function ChatWorkspace() {
         }
       });
   }, [router]);
+
+  useEffect(() => {
+    if (!profile || restoredUserId !== profile.user_id) return;
+    try {
+      window.sessionStorage.setItem(
+        `tg_chat_${profile.user_id}`,
+        JSON.stringify({ sessionId, messages, ticketStates, activePreviewId, liveOrders })
+      );
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [profile, restoredUserId, sessionId, messages, ticketStates, activePreviewId, liveOrders]);
 
   useEffect(() => {
     if (!mobileCartOpen) return;
@@ -408,7 +456,16 @@ export function ChatWorkspace() {
 
     try {
       await streamChat({ message: trimmed, session_id: sessionId }, (event, data) => {
-        if (event === "preview") {
+        if (event === "tool_result") {
+          const tName = String(data.name ?? "");
+          if (
+            !data.is_error &&
+            data.result &&
+            (tName === "add_to_cart" || tName === "update_cart_item" || tName === "view_cart")
+          ) {
+            setCart(data.result as unknown as Cart);
+          }
+        } else if (event === "preview") {
           const preview = data as unknown as OrderPreview;
           spawnedPreview = preview;
           setActivePreviewId(preview.confirmation_id);
@@ -491,7 +548,16 @@ export function ChatWorkspace() {
               );
               return { ...m, tools };
             }
-            if (event === "preview") {
+            if (event === "tool_result") {
+          const tName = String(data.name ?? "");
+          if (
+            !data.is_error &&
+            data.result &&
+            (tName === "add_to_cart" || tName === "update_cart_item" || tName === "view_cart")
+          ) {
+            setCart(data.result as unknown as Cart);
+          }
+        } else if (event === "preview") {
               return { ...m, preview: data as unknown as OrderPreview };
             }
             if (event === "order_placed") {
@@ -688,6 +754,7 @@ export function ChatWorkspace() {
               return (
                 <div
                   key={msg.id}
+                  data-testid={`chat-msg-${msg.role}`}
                   className={`flex flex-col ${
                     msg.role === "user" ? "items-end" : "items-start"
                   }`}
@@ -727,7 +794,9 @@ export function ChatWorkspace() {
 
                     {msg.text ? (
                       <div>
-                        <p className="whitespace-pre-wrap">{msg.text}</p>
+                        <p className="whitespace-pre-wrap">
+                          {msg.role === "assistant" ? renderFormattedText(msg.text) : msg.text}
+                        </p>
                         {msg.role === "assistant" && ttsSupported && !sending && (
                           <div className="mt-1.5 flex items-center gap-2">
                             {speakingMsgId === msg.id ? (

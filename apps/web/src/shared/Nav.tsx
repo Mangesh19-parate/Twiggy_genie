@@ -17,6 +17,11 @@ export function Nav() {
 
   async function handleLogout() {
     await apiFetch("/api/auth/logout", { method: "POST" }).catch(() => {});
+    if (typeof window !== "undefined") {
+      for (const k of Object.keys(window.sessionStorage)) {
+        if (k.startsWith("tg_chat_")) window.sessionStorage.removeItem(k);
+      }
+    }
     router.push("/login");
   }
 
