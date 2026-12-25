@@ -6,10 +6,13 @@ import argparse
 import asyncio
 import json
 import sys
+import time
 import uuid
 from typing import Any
 
 import httpx
+from mcp import ClientSession
+from mcp.client.streamable_http import streamable_http_client
 
 MANDATORY_MCP_TOOLS = {
     "search_restaurants",
@@ -21,34 +24,26 @@ MANDATORY_MCP_TOOLS = {
     "track_order",
     "cancel_order",
 }
+EVAL_PROFILE = {
+    "diet": "veg",
+    "allergens": ["peanut"],
+    "city": "Bengaluru",
+    "budget": 500,
+}
 
 
-def _parse_mcp_json(resp: httpx.Response) -> dict[str, Any]:
-    ct = resp.headers.get("content-type", "")
-    if ct.startswith("text/event-stream"):
-        lines = [ln[6:] for ln in resp.text.splitlines() if ln.startswith("data: ")]
-        return json.loads(lines[-1])
-    return resp.json()
+async def _timed_req(
+    client: httpx.AsyncClient, method: str, url: str, **kwargs: Any
+) -> tuple[httpx.Response, int]:
+    t0 = time.monotonic()
+    resp = await client.request(method, url, **kwargs)
+    return resp, int((time.monotonic() - t0) * 1000)
 
 
-async def _mcp_call(
-    client: httpx.AsyncClient,
-    mcp_url: str,
-    token: str,
-    method: str,
-    params: dict[str, Any],
-    req_id: int,
-) -> tuple[int, dict[str, Any]]:
-    resp = await client.post(
-        mcp_url,
-        headers={
-            "Accept": "application/json, text/event-stream",
-            "Content-Type": "application/json",
-            "Authorization": f"Bearer {token}",
-        },
-        json={"jsonrpc": "2.0", "id": req_id, "method": method, "params": params},
-    )
-    return resp.status_code, _parse_mcp_json(resp)
+def _tool_json(result: Any) -> dict[str, Any]:
+    assert not result.is_error, result
+    assert result.content, "Empty MCP tool response"
+    return json.loads(result.content[0].text)
 
 
 async def verify_live(web_url: str, api_url: str, mcp_url: str) -> None:
@@ -59,138 +54,141 @@ async def verify_live(web_url: str, api_url: str, mcp_url: str) -> None:
     password = f"Smoke-{uuid.uuid4().hex}"
 
     async with httpx.AsyncClient(timeout=30.0, follow_redirects=False) as client:
-        r_health = await client.get(f"{api}/health")
+        r_health, lat = await _timed_req(client, "GET", f"{api}/health")
         assert r_health.status_code == 200 and r_health.json() == {"status": "ok"}, r_health.text
-        print(f"GET {api}/health -> {r_health.status_code}")
+        print(f"GET {api}/health -> {r_health.status_code} ({lat}ms)")
 
-        r_signup = await client.post(
+        r_ready, lat = await _timed_req(client, "GET", f"{api}/ready")
+        assert r_ready.status_code == 200 and r_ready.json().get("status") == "ready", r_ready.text
+        print(f"GET {api}/ready -> {r_ready.status_code} ({lat}ms) {r_ready.json()['checks']}")
+
+        r_signup, lat = await _timed_req(
+            client,
+            "POST",
             f"{web}/api/auth/signup",
             json={
                 "email": email,
                 "password": password,
                 "diet": "veg",
-                "allergens": [],
+                "allergens": ["peanut"],
                 "city": "Bengaluru",
                 "address": "Indiranagar",
+                "default_budget": 500,
             },
         )
         assert r_signup.status_code in {200, 201}, r_signup.text
-        print(f"POST {web}/api/auth/signup -> {r_signup.status_code}")
+        print(f"POST {web}/api/auth/signup -> {r_signup.status_code} ({lat}ms)")
 
-        r_login = await client.post(
+        r_login, lat = await _timed_req(
+            client,
+            "POST",
             f"{web}/api/auth/login",
             json={"email": email, "password": password},
         )
         assert r_login.status_code == 200, r_login.text
-        print(f"POST {web}/api/auth/login -> {r_login.status_code}")
+        print(f"POST {web}/api/auth/login -> {r_login.status_code} ({lat}ms)")
 
-        r_profile = await client.get(f"{web}/api/profile")
+        r_profile, lat = await _timed_req(client, "GET", f"{web}/api/profile")
         assert r_profile.status_code == 200, r_profile.text
-        print(f"GET {web}/api/profile -> {r_profile.status_code}")
+        prof = r_profile.json()
+        assert prof.get("city") == "Bengaluru" and "peanut" in (prof.get("allergens") or []), prof
+        print(f"GET {web}/api/profile -> {r_profile.status_code} ({lat}ms)")
 
-        r_tok = await client.post(
+        r_tok, lat = await _timed_req(
+            client,
+            "POST",
             f"{api}/api/eval/token",
-            json={"email": email, "password": password},
+            json=EVAL_PROFILE,
         )
         assert r_tok.status_code == 200 and r_tok.json().get("token"), r_tok.text
         token = str(r_tok.json()["token"])
-        print(f"POST {api}/api/eval/token -> {r_tok.status_code}")
+        print(f"POST {api}/api/eval/token -> {r_tok.status_code} ({lat}ms)")
 
-        st_init, init_body = await _mcp_call(
+        r_unauth, lat = await _timed_req(
             client,
+            "POST",
             mcp,
-            token,
-            "initialize",
-            {
-                "protocolVersion": "2025-03-26",
-                "capabilities": {},
-                "clientInfo": {"name": "live-verify", "version": "1.0.0"},
-            },
-            1,
+            json={"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}},
         )
-        assert st_init == 200 and "result" in init_body, init_body
-        print(f"MCP initialize -> {st_init}")
+        assert r_unauth.status_code == 401, r_unauth.text
+        print(f"POST {mcp} (unauthenticated) -> {r_unauth.status_code} ({lat}ms)")
 
-        st_list, list_body = await _mcp_call(client, mcp, token, "tools/list", {}, 2)
-        assert st_list == 200, list_body
-        tools = list_body["result"]["tools"]
-        names = {t["name"] for t in tools}
-        missing = sorted(MANDATORY_MCP_TOOLS - names)
-        assert not missing, f"Missing mandatory MCP tools: {missing}"
-        for tool in tools:
-            assert isinstance(tool.get("inputSchema"), dict), tool
-        print(f"MCP tools/list -> {st_list} ({len(tools)} tools, schemas valid)")
+    async with httpx.AsyncClient(
+        timeout=30.0,
+        headers={"Authorization": f"Bearer {token}"},
+    ) as sdk_http:
+        async with streamable_http_client(
+            mcp, http_client=sdk_http  # type: ignore[arg-type]
+        ) as (read_stream, write_stream):
+            async with ClientSession(read_stream, write_stream) as session:
+                t0 = time.monotonic()
+                init = await session.initialize()
+                assert init.server_info.name
+                print(f"MCP initialize -> OK ({int((time.monotonic() - t0) * 1000)}ms)")
 
-        st_s, search_body = await _mcp_call(
-            client,
-            mcp,
-            token,
-            "tools/call",
-            {"name": "search_restaurants", "arguments": {"veg_only": True, "limit": 3}},
-            3,
-        )
-        assert st_s == 200 and not search_body["result"].get("isError"), search_body
-        search_data = json.loads(search_body["result"]["content"][0]["text"])
-        dish_id = search_data["restaurants"][0]["matching_dishes"][0]["id"]
+                t0 = time.monotonic()
+                listed = await session.list_tools()
+                names = {t.name for t in listed.tools}
+                missing = sorted(MANDATORY_MCP_TOOLS - names)
+                assert not missing, f"Missing mandatory MCP tools: {missing}"
+                for tool in listed.tools:
+                    assert isinstance(tool.input_schema, dict), tool
+                    assert isinstance(
+                        tool.output_schema, dict
+                    ), f"Missing outputSchema: {tool.name}"
+                print(
+                    f"MCP tools/list -> {len(listed.tools)} tools, schemas valid "
+                    f"({int((time.monotonic() - t0) * 1000)}ms)"
+                )
 
-        _, add_body = await _mcp_call(
-            client,
-            mcp,
-            token,
-            "tools/call",
-            {"name": "add_to_cart", "arguments": {"dish_id": dish_id, "quantity": 1}},
-            4,
-        )
-        assert not add_body["result"].get("isError"), add_body
+                search_data = _tool_json(
+                    await session.call_tool(
+                        "search_restaurants",
+                        {"veg_only": True, "max_price": 500, "limit": 3},
+                    )
+                )
+                rest = search_data["restaurants"][0]
+                dish_id = rest["matching_dishes"][0]["id"]
 
-        _, prev_body = await _mcp_call(
-            client, mcp, token, "tools/call", {"name": "preview_order", "arguments": {}}, 5
-        )
-        assert not prev_body["result"].get("isError"), prev_body
-        preview = json.loads(prev_body["result"]["content"][0]["text"])
+                menu_data = _tool_json(
+                    await session.call_tool("get_menu", {"restaurant_id": rest["id"]})
+                )
+                assert menu_data["restaurant"]["id"] == rest["id"]
 
-        _, place_body = await _mcp_call(
-            client,
-            mcp,
-            token,
-            "tools/call",
-            {
-                "name": "place_order",
-                "arguments": {
-                    "confirmation_id": preview["confirmation_id"],
-                    "confirm_high_value": bool(preview.get("needs_high_value_ack")),
-                    "confirm_over_budget": bool(preview.get("needs_budget_ack")),
-                },
-            },
-            6,
-        )
-        assert not place_body["result"].get("isError"), place_body
-        placed = json.loads(place_body["result"]["content"][0]["text"])
-        order_id = placed["order_id"]
+                add_data = _tool_json(
+                    await session.call_tool("add_to_cart", {"dish_id": dish_id, "quantity": 1})
+                )
+                assert add_data["items"][0]["dish_id"] == dish_id
 
-        _, track_body = await _mcp_call(
-            client,
-            mcp,
-            token,
-            "tools/call",
-            {"name": "track_order", "arguments": {"order_id": order_id}},
-            7,
-        )
-        assert not track_body["result"].get("isError"), track_body
+                view_data = _tool_json(await session.call_tool("view_cart", {}))
+                assert view_data["items"][0]["dish_id"] == dish_id
 
-        _, cancel_body = await _mcp_call(
-            client,
-            mcp,
-            token,
-            "tools/call",
-            {"name": "cancel_order", "arguments": {"order_id": order_id}},
-            8,
-        )
-        assert not cancel_body["result"].get("isError"), cancel_body
-        print(
-            "MCP tools/call lifecycle "
-            "(search -> add -> preview -> place -> track -> cancel) -> OK"
-        )
+                preview = _tool_json(await session.call_tool("preview_order", {}))
+                placed = _tool_json(
+                    await session.call_tool(
+                        "place_order",
+                        {
+                            "confirmation_id": preview["confirmation_id"],
+                            "confirm_high_value": bool(preview.get("needs_high_value_ack")),
+                            "confirm_over_budget": bool(preview.get("needs_budget_ack")),
+                        },
+                    )
+                )
+                order_id = placed["order_id"]
+
+                tracked = _tool_json(
+                    await session.call_tool("track_order", {"order_id": order_id})
+                )
+                assert tracked["order_id"] == order_id
+
+                cancelled = _tool_json(
+                    await session.call_tool("cancel_order", {"order_id": order_id})
+                )
+                assert cancelled["status"] == "CANCELLED"
+                print(
+                    "MCP tools/call lifecycle (search -> get_menu -> add -> "
+                    "view_cart -> preview -> place -> track -> cancel) -> OK"
+                )
 
 
 def main() -> int:
