@@ -121,7 +121,7 @@ export function CartPanel({ cart, busyDishId, onUpdateQty }: CartPanelProps) {
           <span>Food subtotal</span>
           <span className="tabular-nums">₹{cart.total}</span>
         </div>
-        <p className="mt-1 text-[11px] text-muted">No fees or taxes in dataset.</p>
+        <p className="mt-1 text-[11px] text-muted">Taxes and fees calculated at checkout.</p>
       </div>
     </div>
   );

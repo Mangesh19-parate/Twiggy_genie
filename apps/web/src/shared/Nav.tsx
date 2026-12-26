@@ -8,7 +8,7 @@ const LINKS = [
   { href: "/", label: "Chat" },
   { href: "/orders", label: "Orders" },
   { href: "/profile", label: "Profile" },
-  { href: "/connect", label: "Connect MCP" },
+  { href: "/connect", label: "Integrations" },
 ];
 
 export function Nav() {

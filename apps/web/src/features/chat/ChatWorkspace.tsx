@@ -41,6 +41,13 @@ const TOOL_LABELS: Record<string, string> = {
   cancel_order: "Cancelling order",
 };
 
+const DIET_LABELS: Record<Profile["diet"], string> = {
+  veg: "Vegetarian",
+  jain: "Jain",
+  eggetarian: "Eggetarian",
+  nonveg: "Non-vegetarian",
+};
+
 const emptySubscribe = () => () => {};
 
 const EMPTY_CART: Cart = {
@@ -647,7 +654,7 @@ export function ChatWorkspace() {
             {profile ? (
               <>
                 <span className="rounded-full bg-leaf/10 px-2.5 py-0.5 text-xs font-semibold text-leaf">
-                  {profile.diet}
+                  {DIET_LABELS[profile.diet]}
                 </span>
                 <span className="rounded-full bg-surface px-2.5 py-0.5 text-xs font-medium text-ink">
                   {profile.city}
@@ -709,12 +716,12 @@ export function ChatWorkspace() {
           </div>
 
           <div
-            className="flex-1 space-y-4 overflow-y-auto p-4"
+            className="flex flex-1 flex-col space-y-4 overflow-y-auto p-4"
             aria-live="polite"
             aria-relevant="additions text"
           >
             {messages.length === 0 && profile && (
-              <div className="py-8">
+              <div className="my-auto py-4">
                 <h1 className="text-lg font-bold text-ink">What are you craving?</h1>
                 <p className="mt-1 text-sm text-muted">
                   Genie checks your dietary profile and asks before placing any order.
@@ -725,9 +732,15 @@ export function ChatWorkspace() {
                       key={prompt}
                       type="button"
                       onClick={() => void sendMessage(prompt)}
-                      className="rounded-lg border border-border bg-surface px-3.5 py-2.5 text-left text-sm text-ink hover:border-leaf focus:outline-none focus:ring-2 focus:ring-leaf"
+                      className="group flex w-full cursor-pointer items-center justify-between gap-3 rounded-lg border border-[#E5E7EB] bg-panel px-3.5 py-2.5 text-left text-sm text-ink shadow-xs transition-colors hover:border-leaf focus:outline-none focus:ring-2 focus:ring-leaf dark:border-border"
                     >
-                      {prompt}
+                      <span>{prompt}</span>
+                      <span
+                        aria-hidden="true"
+                        className="shrink-0 text-muted transition-transform group-hover:translate-x-0.5 group-hover:text-leaf"
+                      >
+                        →
+                      </span>
                     </button>
                   ))}
                 </div>
@@ -998,7 +1011,7 @@ export function ChatWorkspace() {
               type="text"
               value={input}
               onChange={(e) => setInput(e.target.value)}
-              placeholder="Ask for spicy veg under ₹300, or reply yes to confirm..."
+              placeholder="Ask Genie for a meal or restaurant..."
               aria-label="Message Genie"
               className="min-w-0 flex-1 rounded-lg border border-border bg-surface px-3.5 py-2.5 text-sm text-ink focus:outline-none focus:ring-2 focus:ring-leaf"
             />
